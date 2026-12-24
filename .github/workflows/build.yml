@@ -60,6 +60,8 @@ jobs:
           arch: x86_64
           disable-animations: true
           script: ./gradlew :app:connectedDebugAndroidTest
+      - if: failure()
+        run: find app/build/outputs/androidTest-results -name '*.xml' -exec cat {} +
 
   apk:
     name: APK

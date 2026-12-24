@@ -111,6 +111,8 @@ class ChatGptAuth(
     /** 돌아온 주소를 검증하고 토큰을 받아 저장한다. 모두 통과하기 전에는 기존 계정을 건드리지 않는다. */
     suspend fun finish(attempt: SignInAttempt, callback: HttpUrl): Account = mutex.withLock {
         if (!attempt.matches(callback)) invalid("state")
+        // 서버가 응답에 발급자를 붙여 주면 함께 확인한다(RFC 9207).
+        callback.queryParameter("iss")?.let { if (it != endpoints.issuer) invalid("iss") }
         callback.queryParameter("error")?.let {
             val failure = if (it == "access_denied") AuthFailure.DENIED else AuthFailure.INVALID_RESPONSE
             throw AuthException(failure, it.take(MAX_CODE))

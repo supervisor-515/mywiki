@@ -217,6 +217,9 @@ class ChatGptAuthTest {
         expectFailure(AuthFailure.INVALID_RESPONSE, "state") {
             auth.finish(attempt, "$redirect?code=c&state=wrong&client_id=x".toHttpUrl())
         }
+        expectFailure(AuthFailure.INVALID_RESPONSE, "iss") {
+            auth.finish(attempt, "$redirect?code=c&state=$state&client_id=x&iss=https://evil.example".toHttpUrl())
+        }
         expectFailure(AuthFailure.INVALID_RESPONSE, "no_client_id") {
             auth.finish(attempt, "$redirect?code=c&state=$state".toHttpUrl())
         }
