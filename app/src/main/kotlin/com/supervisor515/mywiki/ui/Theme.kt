@@ -59,28 +59,23 @@ val DarkColors = WikiColors(
     dark = true,
 )
 
+/** @param boost 글꼴 굵기에 더할 값. 폰의 굵은 글꼴 설정이 켜져 있을 때 쓴다. */
 @OptIn(ExperimentalTextApi::class)
-private val WantedSans = FontFamily(
+private fun wantedSans(boost: Int) = FontFamily(
     listOf(400, 500, 600, 700).map {
         Font(
             R.font.wanted_sans,
             FontWeight(it),
-            variationSettings = FontVariation.Settings(FontVariation.weight(it)),
+            variationSettings = FontVariation.Settings(FontVariation.weight(it + boost)),
         )
     },
 )
 
-private fun style(size: Int, lineHeight: Double, weight: Int, spacing: Double) = TextStyle(
-    fontFamily = WantedSans,
-    fontSize = size.sp,
-    lineHeight = lineHeight.em,
-    fontWeight = FontWeight(weight),
-    letterSpacing = spacing.em,
-    lineBreak = LineBreak.Paragraph.copy(wordBreak = LineBreak.WordBreak.Phrase),
-    lineHeightStyle = LineHeightStyle(LineHeightStyle.Alignment.Center, LineHeightStyle.Trim.None),
-)
+private val RegularFamily = wantedSans(boost = 0)
+private val BoldFamily = wantedSans(boost = 100)
 
-object WikiType {
+@Immutable
+class WikiType(private val family: FontFamily) {
     val docTitle = style(28, 1.35, 700, -0.025)
     val screenTitle = style(24, 1.3, 700, -0.02)
     val section = style(21, 1.4, 700, -0.02)
@@ -92,7 +87,20 @@ object WikiType {
     val support = style(14, 1.45, 400, -0.01)
     val meta = style(13, 1.4, 400, -0.01)
     val tab = style(12, 1.3, 500, -0.01)
+
+    private fun style(size: Int, lineHeight: Double, weight: Int, spacing: Double) = TextStyle(
+        fontFamily = family,
+        fontSize = size.sp,
+        lineHeight = lineHeight.em,
+        fontWeight = FontWeight(weight),
+        letterSpacing = spacing.em,
+        lineBreak = LineBreak.Paragraph.copy(wordBreak = LineBreak.WordBreak.Phrase),
+        lineHeightStyle = LineHeightStyle(LineHeightStyle.Alignment.Center, LineHeightStyle.Trim.None),
+    )
 }
+
+private val RegularType = WikiType(RegularFamily)
+private val BoldType = WikiType(BoldFamily)
 
 object Space {
     val x1 = 4.dp
@@ -107,13 +115,18 @@ object Space {
     val button = 50.dp
 }
 
+private val LocalType = staticCompositionLocalOf { RegularType }
+
+val type: WikiType
+    @Composable get() = LocalType.current
+
 private val LocalColors = staticCompositionLocalOf { LightColors }
 
 val colors: WikiColors
     @Composable get() = LocalColors.current
 
 @Composable
-fun WikiTheme(content: @Composable () -> Unit) {
+fun WikiTheme(boldText: Boolean = false, content: @Composable () -> Unit) {
     val c = if (isSystemInDarkTheme()) DarkColors else LightColors
     val base = if (c.dark) darkColorScheme() else lightColorScheme()
     val scheme = base.copy(
@@ -122,6 +135,10 @@ fun WikiTheme(content: @Composable () -> Unit) {
         outline = c.line, error = c.linkMissing,
     )
     MaterialTheme(colorScheme = scheme) {
-        CompositionLocalProvider(LocalColors provides c, content = content)
+        CompositionLocalProvider(
+            LocalColors provides c,
+            LocalType provides if (boldText) BoldType else RegularType,
+            content = content,
+        )
     }
 }

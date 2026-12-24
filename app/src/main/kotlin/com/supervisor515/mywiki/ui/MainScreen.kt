@@ -103,7 +103,7 @@ private fun EmptyTab(tab: Tab) {
         Text(
             "아직 문서가 없어요. 글을 쓰고 읽는 기능은 다음 버전에 들어가요. 지금은 설정에서 ChatGPT 연결을 시험할 수 있어요.",
             Modifier.padding(horizontal = Space.x5),
-            style = WikiType.bodyCompact, color = colors.ink2,
+            style = type.bodyCompact, color = colors.ink2,
         )
     }
 }
@@ -127,9 +127,9 @@ private fun TabBar(selected: Tab, onSelect: (Tab) -> Unit) {
                     // 글씨를 크게 키워도 한 줄에 남도록 칸에 맞춰 줄인다.
                     BasicText(
                         tab.label,
-                        style = WikiType.tab.copy(color = color, textAlign = TextAlign.Center),
+                        style = type.tab.copy(color = color, textAlign = TextAlign.Center),
                         maxLines = 1,
-                        autoSize = TextAutoSize.StepBased(minFontSize = 6.sp, maxFontSize = WikiType.tab.fontSize),
+                        autoSize = TextAutoSize.StepBased(minFontSize = 6.sp, maxFontSize = type.tab.fontSize),
                     )
                 }
             }

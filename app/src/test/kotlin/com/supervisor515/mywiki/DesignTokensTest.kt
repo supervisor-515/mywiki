@@ -1,6 +1,7 @@
 package com.supervisor515.mywiki
 
 import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.text.font.FontFamily
 import com.supervisor515.mywiki.ui.DarkColors
 import com.supervisor515.mywiki.ui.LightColors
 import com.supervisor515.mywiki.ui.WikiColors
@@ -32,7 +33,7 @@ class DesignTokensTest {
     }
 
     @Test fun `글자 크기와 굵기가 디자인 토큰과 같다`() {
-        val app = with(WikiType) {
+        val app = with(WikiType(FontFamily.Default)) {
             mapOf(
                 "doc-title" to docTitle, "screen-title" to screenTitle, "section" to section, "bar-title" to barTitle,
                 "subsection" to subsection, "body" to body, "body-compact" to bodyCompact, "item" to item,

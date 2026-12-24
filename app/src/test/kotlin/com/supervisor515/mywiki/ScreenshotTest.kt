@@ -47,10 +47,11 @@ class ScreenshotTest {
         trial: TrialState = TrialState(),
         tab: Tab = Tab.SETTINGS,
         inTrial: Boolean = false,
+        boldText: Boolean = false,
         before: () -> Unit = {},
     ) {
         compose.setContent {
-            WikiTheme { MainScreen(connection, trial, "0.1.1", Actions(), tab, inTrial) }
+            WikiTheme(boldText) { MainScreen(connection, trial, "0.1.1", Actions(), tab, inTrial) }
         }
         before()
         compose.waitForIdle()
@@ -88,6 +89,8 @@ class ScreenshotTest {
     )
 
     @Test fun trial() = shot("trial_result", signedIn, result, inTrial = true)
+
+    @Test fun trialBoldText() = shot("trial_result_bold_text", signedIn, result, inTrial = true, boldText = true)
 
     @Test @Config(qualifiers = "+night") fun trialLimitDark() = shot(
         "trial_limit_dark", signedIn,

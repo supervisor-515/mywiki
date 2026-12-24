@@ -57,7 +57,7 @@ fun SettingsScreen(state: ConnectionState, version: String, actions: Actions, on
     if (choosingModel) ModelDialog(state, actions) { choosingModel = false }
     if (signingOut) {
         WikiDialog("로그아웃할까요?", onDismiss = { signingOut = false }) {
-            Text("다시 연결할 때까지 AI 기능을 쓸 수 없어요.", style = WikiType.bodyCompact, color = colors.ink2)
+            Text("다시 연결할 때까지 AI 기능을 쓸 수 없어요.", style = type.bodyCompact, color = colors.ink2)
             DialogButtons {
                 WikiButton("취소", Modifier.weight(1f)) { signingOut = false }
                 WikiButton("로그아웃", Modifier.weight(1f), primary = true) {
@@ -74,13 +74,13 @@ private fun SignedOut(state: ConnectionState, account: AccountState.SignedOut, a
     Column(Modifier.padding(horizontal = Space.x5), verticalArrangement = Arrangement.spacedBy(Space.x3)) {
         Text(
             "메모를 위키로 정리할 때 내 ChatGPT 요금제를 써요. 앱에 따로 내는 돈은 없어요.",
-            style = WikiType.bodyCompact, color = colors.ink2,
+            style = type.bodyCompact, color = colors.ink2,
         )
         if (state.signOutUnconfirmed) {
             Notice("폰에서는 로그아웃했지만 ChatGPT 쪽 연결 해제는 확인하지 못했어요. ChatGPT 설정에서 이 앱의 연결을 끊어 주세요.")
         }
         (state.signIn as? SignInStatus.Failed)?.let { Notice(it.message(), it.code.takeIf { _ -> it.reason == SignInStatus.Reason.OTHER }) }
-        account.knownEmail?.let { Text("전에 쓰던 계정: $it", style = WikiType.support, color = colors.ink2) }
+        account.knownEmail?.let { Text("전에 쓰던 계정: $it", style = type.support, color = colors.ink2) }
         ChatGptButton({ actions.signIn(false, false) })
         if (account.registered) {
             WikiButton("다른 계정으로 연결", Modifier.fillMaxWidth()) { actions.signIn(true, false) }
@@ -95,7 +95,7 @@ private fun SigningIn(status: SignInStatus, actions: Actions) {
         Text(
             if (waiting) "브라우저에서 로그인을 기다리고 있어요. 브라우저를 닫았다면 취소하고 다시 눌러 주세요."
             else "로그인을 마무리하고 있어요.",
-            style = WikiType.bodyCompact, color = colors.ink2,
+            style = type.bodyCompact, color = colors.ink2,
         )
         if (waiting) WikiButton("취소", Modifier.fillMaxWidth(), onClick = actions.cancelSignIn)
     }
@@ -118,7 +118,7 @@ private fun SignedIn(
                 SettingRow("모델", sub = problem.message(), value = "다시 시도", onClick = actions.reloadModels)
                 Text(
                     problem.code, Modifier.padding(horizontal = Space.x5),
-                    style = WikiType.meta, color = colors.ink3,
+                    style = type.meta, color = colors.ink3,
                 )
             }
             state.models.isEmpty() -> SettingRow("모델", value = "불러오는 중")
@@ -156,7 +156,7 @@ private fun ModelDialog(state: ConnectionState, actions: Actions, onDismiss: () 
                         }.padding(vertical = Space.x2),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Text(name, Modifier.weight(1f), style = WikiType.item, color = colors.ink)
+                    Text(name, Modifier.weight(1f), style = type.item, color = colors.ink)
                     if (on) WikiIcon(R.drawable.ic_check, colors.accent)
                 }
             }
@@ -170,7 +170,7 @@ fun PlanNotice(actions: Actions) {
     WikiDialog("You're using your ChatGPT plan", actions.dismissPlanNotice) {
         Text(
             "이제 메모를 정리할 때 내 ChatGPT 요금제의 사용량을 써요. 사용량과 한도는 ChatGPT 설정에서 바꿀 수 있어요.",
-            style = WikiType.bodyCompact, color = colors.ink2,
+            style = type.bodyCompact, color = colors.ink2,
         )
         WikiButton("Got it", Modifier.fillMaxWidth(), primary = true, onClick = actions.dismissPlanNotice)
     }
@@ -179,8 +179,8 @@ fun PlanNotice(actions: Actions) {
 @Composable
 fun Notice(text: String, code: String? = null) {
     Column(Modifier.fillMaxWidth().background(colors.fill, Corner).padding(Space.x4)) {
-        Text(text, style = WikiType.support, color = colors.ink)
-        if (code != null) Text(code, Modifier.padding(top = Space.x1), style = WikiType.meta, color = colors.ink3)
+        Text(text, style = type.support, color = colors.ink)
+        if (code != null) Text(code, Modifier.padding(top = Space.x1), style = type.meta, color = colors.ink3)
     }
 }
 
@@ -192,7 +192,7 @@ private fun WikiDialog(title: String, onDismiss: () -> Unit, content: @Composabl
                 .verticalScroll(rememberScrollState()).padding(Space.x5),
             verticalArrangement = Arrangement.spacedBy(Space.x3),
         ) {
-            Text(title, Modifier.semantics { heading() }, style = WikiType.barTitle, color = colors.ink)
+            Text(title, Modifier.semantics { heading() }, style = type.barTitle, color = colors.ink)
             content()
         }
     }

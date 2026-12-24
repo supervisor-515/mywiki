@@ -51,7 +51,7 @@ fun BackBar(title: String, onBack: () -> Unit) {
                 .semantics { contentDescription = "뒤로" },
             contentAlignment = Alignment.Center,
         ) { WikiIcon(R.drawable.ic_back, colors.ink) }
-        Text(title, Modifier.semantics { heading() }, style = WikiType.barTitle, color = colors.ink)
+        Text(title, Modifier.semantics { heading() }, style = type.barTitle, color = colors.ink)
     }
 }
 
@@ -60,7 +60,7 @@ fun ScreenTitle(text: String) {
     Text(
         text,
         Modifier.padding(start = Space.x5, end = Space.x5, top = Space.x4, bottom = Space.x2).semantics { heading() },
-        style = WikiType.screenTitle, color = colors.ink,
+        style = type.screenTitle, color = colors.ink,
     )
 }
 
@@ -69,7 +69,7 @@ fun SectionCap(text: String) {
     Text(
         text,
         Modifier.padding(start = Space.x5, end = Space.x5, top = Space.x5, bottom = Space.x1).semantics { heading() },
-        style = WikiType.subsection, color = colors.ink,
+        style = type.subsection, color = colors.ink,
     )
 }
 
@@ -90,11 +90,11 @@ fun SettingRow(title: String, sub: String? = null, value: String? = null, onClic
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Column(Modifier.weight(1f)) {
-            Text(title, style = WikiType.item, color = colors.ink)
-            if (sub != null) Text(sub, style = WikiType.support, color = colors.ink2)
+            Text(title, style = type.item, color = colors.ink)
+            if (sub != null) Text(sub, style = type.support, color = colors.ink2)
         }
         if (value != null) {
-            Text(value, Modifier.widthIn(max = 150.dp), style = WikiType.support, color = colors.ink2, textAlign = TextAlign.End)
+            Text(value, Modifier.widthIn(max = 150.dp), style = type.support, color = colors.ink2, textAlign = TextAlign.End)
         }
     }
 }
@@ -108,7 +108,7 @@ fun WikiButton(text: String, modifier: Modifier = Modifier, primary: Boolean = f
             .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
             .padding(horizontal = Space.x4, vertical = Space.x3),
         contentAlignment = Alignment.Center,
-    ) { Text(text, style = WikiType.item, color = fore, textAlign = TextAlign.Center) }
+    ) { Text(text, style = type.item, color = fore, textAlign = TextAlign.Center) }
 }
 
 /** OpenAI가 정한 모양과 문구. 검은색(다크 모드는 흰색) 바탕에 로고와 영어 문구를 쓴다. */
@@ -125,6 +125,6 @@ fun ChatGptButton(onClick: () -> Unit, modifier: Modifier = Modifier) {
     ) {
         WikiIcon(R.drawable.logo_chatgpt, fore, Modifier.size(20.dp))
         Spacer(Modifier.width(Space.x2))
-        Text("Continue with ChatGPT", style = WikiType.item, color = fore)
+        Text("Continue with ChatGPT", style = type.item, color = fore)
     }
 }

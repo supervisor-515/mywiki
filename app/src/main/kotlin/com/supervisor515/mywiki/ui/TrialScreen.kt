@@ -41,12 +41,12 @@ fun TrialScreen(connection: ConnectionState, trial: TrialState, actions: Actions
                 .padding(start = Space.x5, end = Space.x5, top = Space.x2, bottom = Space.x6),
             verticalArrangement = Arrangement.spacedBy(Space.x3),
         ) {
-            Text("메모", style = WikiType.subsection, color = colors.ink)
+            Text("메모", style = type.subsection, color = colors.ink)
             BasicTextField(
                 field,
                 Modifier.fillMaxWidth().background(colors.fill, Corner).padding(Space.x4)
                     .semantics { contentDescription = "시험할 메모" },
-                textStyle = WikiType.bodyCompact.copy(color = colors.ink),
+                textStyle = type.bodyCompact.copy(color = colors.ink),
                 cursorBrush = SolidColor(colors.accent),
             )
             WikiButton(
@@ -58,7 +58,7 @@ fun TrialScreen(connection: ConnectionState, trial: TrialState, actions: Actions
             if (connection.model == null) {
                 Text(
                     connection.modelsProblem?.message() ?: "모델 목록을 불러오면 시험할 수 있어요.",
-                    style = WikiType.support, color = colors.ink2,
+                    style = type.support, color = colors.ink2,
                 )
             }
 
@@ -69,21 +69,21 @@ fun TrialScreen(connection: ConnectionState, trial: TrialState, actions: Actions
                 }
             }
             if (trial.text.isNotEmpty()) {
-                Text("결과", style = WikiType.subsection, color = colors.ink)
-                SelectionContainer { Text(trial.text, style = WikiType.body, color = colors.ink) }
+                Text("결과", style = type.subsection, color = colors.ink)
+                SelectionContainer { Text(trial.text, style = type.body, color = colors.ink) }
             }
             if (trial.answer != null) {
                 Text(
                     trial.summary(),
                     Modifier.semantics { liveRegion = LiveRegionMode.Polite },
-                    style = WikiType.support, color = colors.ink2,
+                    style = type.support, color = colors.ink2,
                 )
             }
 
-            Text("로그인 유지", Modifier.padding(top = Space.x4), style = WikiType.subsection, color = colors.ink)
+            Text("로그인 유지", Modifier.padding(top = Space.x4), style = type.subsection, color = colors.ink)
             Text(
                 "로그인 정보는 1시간마다 새로 받아요. 기다리지 않고 지금 받아 볼 수 있어요.",
-                style = WikiType.support, color = colors.ink2,
+                style = type.support, color = colors.ink2,
             )
             WikiButton(
                 when (trial.refresh) {
