@@ -1,0 +1,10 @@
+<lint>
+    <!-- 아이콘 20개는 docs/design/icons에서 한꺼번에 만든다. 아직 안 쓰는 것도 다음 단계에서 쓴다. -->
+    <issue id="UnusedResources">
+        <ignore path="src/main/res/drawable/ic_*.xml" />
+    </issue>
+    <!-- -v26를 떼면 앱 아이콘을 찾지 못해 빌드가 실패한다. -->
+    <issue id="ObsoleteSdkInt">
+        <ignore path="src/main/res/mipmap-anydpi-v26" />
+    </issue>
+</lint>

@@ -1,0 +1,15 @@
+.gradle/
+.kotlin/
+build/
+local.properties
+.idea/
+*.iml
+.DS_Store
+
+# 서명 키와 비밀은 절대 커밋하지 않는다
+*.jks
+*.keystore
+*.p12
+*.b64
+keystore.properties
+.env*
