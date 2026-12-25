@@ -3,40 +3,60 @@ package com.supervisor515.mywiki.ui
 import androidx.activity.compose.BackHandler
 import androidx.annotation.DrawableRes
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.windowInsetsPadding
-import androidx.compose.foundation.layout.WindowInsetsSides
-import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.foundation.text.TextAutoSize
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.Saver
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.supervisor515.mywiki.AccountState
 import com.supervisor515.mywiki.ConnectionState
+import com.supervisor515.mywiki.Look
 import com.supervisor515.mywiki.R
 import com.supervisor515.mywiki.TrialState
+import com.supervisor515.mywiki.WikiModel
+import com.supervisor515.mywiki.core.wiki.Dates
+import java.time.ZoneId
+import kotlinx.coroutines.delay
 
 enum class Tab(val label: String, @param:DrawableRes val icon: Int, @param:DrawableRes val selectedIcon: Int) {
     HOME("대문", R.drawable.ic_home, R.drawable.ic_home_fill),
@@ -57,6 +77,8 @@ class Actions(
     val runTrial: (String) -> Unit = {},
     val testRefresh: () -> Unit = {},
     val openUrl: (String) -> Unit = {},
+    val export: () -> Unit = {},
+    val setLook: (Look) -> Unit = {},
 )
 
 @Composable
@@ -65,46 +87,135 @@ fun MainScreen(
     trial: TrialState,
     version: String,
     actions: Actions,
-    startTab: Tab = Tab.HOME,
-    startInTrial: Boolean = false,
+    model: WikiModel,
+    look: Look = Look(),
+    navigator: Navigator = rememberSaveable(saver = Navigator.Saver) { Navigator() },
+    clock: () -> Long = System::currentTimeMillis,
 ) {
-    var tab by rememberSaveable { mutableStateOf(startTab) }
-    var inTrial by rememberSaveable { mutableStateOf(startInTrial) }
-
+    val wiki by model.wiki.collectAsStateWithLifecycle()
     Box(Modifier.fillMaxSize().background(colors.bg)) {
-        if (inTrial) {
-            BackHandler { inTrial = false }
-            TrialScreen(connection, trial, actions, onBack = { inTrial = false })
-        } else {
-            BackHandler(enabled = tab != Tab.HOME) { tab = Tab.HOME }
-            Column(
-                Modifier.fillMaxSize().windowInsetsPadding(
-                    WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal),
-                ),
-            ) {
-                Box(Modifier.weight(1f).fillMaxWidth()) {
-                    when (tab) {
-                        Tab.SETTINGS -> SettingsScreen(connection, version, actions, onOpenTrial = { inTrial = true })
-                        else -> EmptyTab(tab)
-                    }
-                }
-                TabBar(tab, onSelect = { tab = it })
+        val current = wiki
+        if (current != null) {
+            val ui = remember(current, navigator.state) {
+                WikiUi(model, navigator, current, Dates(clock(), ZoneId.systemDefault()))
+            }
+            ProvideUi(ui) {
+                Screens(connection, trial, version, actions, look)
+                SheetHost()
             }
         }
         if (connection.showPlanNotice) PlanNotice(actions)
     }
 }
 
-/** 문서 기능이 들어오기 전까지의 빈 화면 */
 @Composable
-private fun EmptyTab(tab: Tab) {
-    Column(Modifier.fillMaxSize()) {
-        ScreenTitle(if (tab == Tab.HOME) "내 위키" else tab.label)
-        Text(
-            "아직 문서가 없어요. 글을 쓰고 읽는 기능은 다음 버전에 들어가요. 지금은 설정에서 ChatGPT 연결을 시험할 수 있어요.",
-            Modifier.padding(horizontal = Space.x5),
-            style = type.bodyCompact, color = colors.ink2,
-        )
+private fun Screens(connection: ConnectionState, trial: TrialState, version: String, actions: Actions, look: Look) {
+    val nav = ui.nav
+    val holder = rememberSaveableStateHolder()
+    val top = nav.top
+    val tab = (top.route as? Route.Root)?.tab ?: Tab.SEARCH.takeIf { top.route == Route.Search }
+    BackHandler(enabled = nav.canGoBack, onBack = nav::back)
+
+    // 지나간 화면의 스크롤 위치는 버린다.
+    var known by remember { mutableStateOf(emptySet<Int>()) }
+    LaunchedEffect(nav.state) {
+        val keys = nav.state.stack.mapTo(HashSet()) { it.key }
+        (known - keys).forEach(holder::removeState)
+        known = keys
+    }
+
+    val sides = WindowInsetsSides.Top + WindowInsetsSides.Horizontal
+    Box(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing.only(if (tab == null) sides + WindowInsetsSides.Bottom else sides))) {
+        Column(Modifier.fillMaxSize()) {
+            Box(Modifier.weight(1f).fillMaxWidth()) {
+                holder.SaveableStateProvider(top.key) { Screen(top.route, connection, trial, version, actions, look) }
+                if (tab == Tab.HOME || tab == Tab.CATEGORY || tab == Tab.RECENT) {
+                    WriteButton(Modifier.align(Alignment.BottomEnd).padding(end = Space.x5, bottom = Space.x4))
+                }
+            }
+            if (tab != null) TabBar(tab, onSelect = nav::root)
+        }
+        if (nav.sheet == null) {
+            val above = when {
+                top.route is Route.Doc || top.route is Route.Diff || top.route is Route.Saved || top.route is Route.NoDoc -> 88.dp
+                tab == null || tab == Tab.SEARCH || tab == Tab.SETTINGS -> 76.dp
+                else -> 144.dp
+            }
+            MessageBar(Modifier.align(Alignment.BottomCenter).then(if (tab != null) Modifier.navigationBarsPadding() else Modifier).padding(bottom = above))
+        }
+    }
+}
+
+@Composable
+private fun Screen(
+    route: Route, connection: ConnectionState, trial: TrialState, version: String, actions: Actions, look: Look,
+) {
+    val ui = ui
+    val wiki = ui.wiki
+    val back = ui.nav::back
+    @Composable
+    fun page(title: String, content: @Composable () -> Unit) = Column(Modifier.fillMaxSize()) {
+        TopBar(title, onIcon = back)
+        content()
+    }
+    when (route) {
+        is Route.Root -> when (route.tab) {
+            Tab.HOME -> HomeScreen(connected = (connection.account as? AccountState.SignedIn)?.planEnabled ?: (connection.account is AccountState.Loading))
+            Tab.CATEGORY -> CategoriesTab()
+            Tab.SEARCH -> SearchScreen()
+            Tab.RECENT -> RecentScreen()
+            Tab.SETTINGS -> SettingsScreen(connection, version, actions, look, onOpenTrial = { ui.nav.open(Route.Trial) })
+        }
+        Route.Search -> SearchScreen()
+        is Route.CategoryPage -> page("분류: ${route.name}") { CategoryScreen(route.name) }
+        Route.AllDocuments -> page("모든 문서") { AllDocumentsScreen() }
+        Route.Uncategorized -> page("분류 대기") { UncategorizedScreen() }
+        Route.Missing -> page("만들어야 할 문서") { MissingScreen() }
+        is Route.Memos -> page(if (route.docId != null) "원본 메모" else if (route.waitingOnly) "자리를 기다리는 메모" else "내 메모") { MemosScreen(route) }
+        is Route.Doc -> DocScreen(route)
+        is Route.NoDoc -> {
+            // 쓰고 돌아오면 그 사이 생긴 문서를 보여 준다.
+            val doc = wiki.find(route.title)
+            if (doc != null) DocScreen(Route.Doc(doc.id)) else NoDocScreen(route.title)
+        }
+        is Route.History -> page("${wiki.byId[route.docId]?.title}의 역사") { HistoryScreen(route.docId) }
+        is Route.Diff -> page(wiki.byId[route.docId]?.title.orEmpty()) { DiffScreen(route) }
+        Route.Write -> WriteScreen()
+        is Route.Edit -> EditScreen(route)
+        is Route.Saved -> SavedScreen(route.memoId)
+        Route.Trial -> TrialScreen(connection, trial, actions, onBack = back)
+    }
+}
+
+@Composable
+private fun WriteButton(modifier: Modifier) {
+    val ui = ui
+    Row(
+        modifier.shadow(6.dp, RoundedCornerShape(26.dp)).background(colors.accent, RoundedCornerShape(26.dp)).clip(RoundedCornerShape(26.dp))
+            .clickable(role = Role.Button) { ui.write() }.heightIn(min = 52.dp).padding(start = 18.dp, end = 22.dp),
+        horizontalArrangement = Arrangement.spacedBy(Space.x2), verticalAlignment = Alignment.CenterVertically,
+    ) {
+        WikiIcon(R.drawable.ic_write, colors.onAccent, Modifier.size(20.dp))
+        Text("쓰기", style = type.item, color = colors.onAccent)
+    }
+}
+
+/** 방금 한 일을 알리고 취소할 기회를 준다. */
+@Composable
+fun MessageBar(modifier: Modifier = Modifier) {
+    val model = ui.model
+    val message = model.message.collectAsStateWithLifecycle().value ?: return
+    LaunchedEffect(message) {
+        delay(7_000)
+        model.message.compareAndSet(message, null)
+    }
+    Row(
+        modifier.fillMaxWidth().padding(horizontal = Space.x4).background(colors.ink, Corner)
+            .heightIn(min = 52.dp).padding(start = Space.x4, end = 6.dp).semantics { liveRegion = LiveRegionMode.Polite },
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(message.text, Modifier.weight(1f).padding(vertical = Space.x3), style = type.chip, color = colors.bg)
+        message.undo?.let { undo -> TextAction(message.undoLabel, color = colors.bg, style = type.item) { model.undo(undo) } }
     }
 }
 

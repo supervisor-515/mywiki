@@ -59,7 +59,7 @@ jobs:
           api-level: ${{ matrix.api }}
           arch: x86_64
           disable-animations: true
-          script: ./gradlew :app:connectedDebugAndroidTest
+          script: ./gradlew :app:connectedDebugAndroidTest; result=$?; adb logcat -d -s mywiki:I; exit $result
       - if: failure()
         run: find app/build/outputs/androidTest-results -name '*.xml' -exec cat {} +
 

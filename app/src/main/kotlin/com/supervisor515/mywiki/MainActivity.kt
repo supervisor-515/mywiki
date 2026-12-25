@@ -1,19 +1,35 @@
 package com.supervisor515.mywiki
 
 import android.content.ActivityNotFoundException
+import android.content.ContentResolver
 import android.content.Context
 import android.content.Intent
 import android.content.res.Configuration
+import android.graphics.Color
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.layout.size
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.Saver
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.core.content.IntentCompat
 import androidx.core.net.toUri
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.supervisor515.mywiki.ui.Actions
 import com.supervisor515.mywiki.ui.MainScreen
+import com.supervisor515.mywiki.ui.Navigator
+import com.supervisor515.mywiki.ui.Route
 import com.supervisor515.mywiki.ui.WikiTheme
+import java.time.LocalDate
 
 class MainActivity : ComponentActivity() {
     /**
@@ -33,10 +49,19 @@ class MainActivity : ComponentActivity() {
         return adjustment != Configuration.FONT_WEIGHT_ADJUSTMENT_UNDEFINED && adjustment > 0
     }
 
+    private val container get() = (application as MyWikiApp).container
+    private val saveFile = registerForActivityResult(ActivityResultContracts.CreateDocument("application/zip")) { uri ->
+        if (uri != null) container.model.export { contentResolver.openOutputStream(uri) }
+    }
+
+    /** 다른 앱에서 글을 받아 쓰기 화면을 열어야 한다. */
+    private val openWriting = mutableStateOf(false)
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
-        val connection = (application as MyWikiApp).container.connection
+        if (savedInstanceState == null) receive(intent)
+        val connection = container.connection
         val actions = Actions(
             signIn = connection::signIn,
             cancelSignIn = connection::cancelSignIn,
@@ -47,17 +72,52 @@ class MainActivity : ComponentActivity() {
             runTrial = connection::runTrial,
             testRefresh = connection::testRefresh,
             openUrl = ::openUrl,
+            export = { saveFile.launch("마이위키 ${LocalDate.now()}.zip") },
+            setLook = container.prefs::setLook,
         )
         setContent {
-            WikiTheme(boldText = boldTextOn()) {
+            val look by container.prefs.look.collectAsStateWithLifecycle()
+            val dark = if (look.theme == Theme.AUTO) isSystemInDarkTheme() else look.theme == Theme.DARK
+            LaunchedEffect(dark) {
+                val style = SystemBarStyle.auto(Color.TRANSPARENT, Color.TRANSPARENT) { dark }
+                enableEdgeToEdge(style, style)
+            }
+            WikiTheme(boldTextOn(), dark, look.size / 100f) {
+                val navigator = rememberSaveable(saver = Navigator.Saver) { Navigator() }
+                if (openWriting.value) LaunchedEffect(Unit) {
+                    openWriting.value = false
+                    navigator.open(Route.Write)
+                }
                 MainScreen(
                     connection = connection.state.collectAsStateWithLifecycle().value,
                     trial = connection.trial.collectAsStateWithLifecycle().value,
                     version = BuildConfig.VERSION_NAME,
                     actions = actions,
+                    model = container.model,
+                    look = look,
+                    navigator = navigator,
                 )
             }
         }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        receive(intent)
+    }
+
+    private fun receive(intent: Intent) {
+        val uris = when (intent.action) {
+            Intent.ACTION_SEND -> listOfNotNull(IntentCompat.getParcelableExtra(intent, Intent.EXTRA_STREAM, Uri::class.java))
+            Intent.ACTION_SEND_MULTIPLE ->
+                IntentCompat.getParcelableArrayListExtra(intent, Intent.EXTRA_STREAM, Uri::class.java).orEmpty()
+            else -> return
+        // 앱 안의 파일을 가리키는 주소로 다른 자료를 끌어내지 못하게 한다.
+        }.filter { it.scheme == ContentResolver.SCHEME_CONTENT }
+        val text = listOfNotNull(intent.getStringExtra(Intent.EXTRA_SUBJECT), intent.getCharSequenceExtra(Intent.EXTRA_TEXT)?.toString())
+            .distinct().joinToString("\n")
+        if (text.isBlank() && uris.isEmpty()) return
+        container.model.receive(text, uris.take(20), contentResolver) { openWriting.value = true }
     }
 
     private fun openUrl(url: String) {

@@ -1,0 +1,200 @@
+package com.supervisor515.mywiki.ui
+
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListScope
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.unit.dp
+import com.supervisor515.mywiki.core.wiki.Category
+import com.supervisor515.mywiki.core.wiki.Document
+import com.supervisor515.mywiki.core.wiki.Memo
+import com.supervisor515.mywiki.core.wiki.Wiki
+import com.supervisor515.mywiki.core.wiki.byInitial
+import com.supervisor515.mywiki.core.wiki.photoIn
+import com.supervisor515.mywiki.core.wiki.plain
+
+@Composable
+fun CategoriesTab() {
+    val ui = ui
+    val wiki = ui.wiki
+    val tree = remember(wiki) { wiki.categoryTree() }
+    LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 96.dp)) {
+        item { ScreenTitle("분류") }
+        if (tree.isEmpty()) item { Quiet("아직 분류가 없어요. 문서의 더보기에서 분류를 정할 수 있어요.") }
+        items(tree, key = { it.first.name }) { (category, depth) ->
+            ListRow(
+                category.name, trailing = "문서 ${wiki.countIn(category.name)}개", kind = RowKind.LINK, indent = depth,
+            ) { ui.nav.open(Route.CategoryPage(category.name)) }
+        }
+        item {
+            Band()
+            ListRow("분류 대기", trailing = "${wiki.uncategorized.size}개") { ui.nav.open(Route.Uncategorized) }
+            ListRow("만들어야 할 문서", trailing = "${wiki.missing.size}개") { ui.nav.open(Route.Missing) }
+            ListRow("내 메모", trailing = "${wiki.memos.size}개") { ui.nav.open(Route.Memos()) }
+            ListRow("모든 문서", trailing = "${wiki.documents.size}개") { ui.nav.open(Route.AllDocuments) }
+            if (wiki.documents.isNotEmpty()) ListRow("임의 문서") { ui.open(wiki.documents.random()) }
+        }
+    }
+}
+
+/** 상위 분류 바로 아래에 하위 분류가 오도록 늘어놓는다. 서로를 상위로 둔 분류도 빠뜨리지 않는다. */
+internal fun Wiki.categoryTree(): List<Pair<Category, Int>> {
+    val rows = LinkedHashMap<String, Pair<Category, Int>>()
+    fun visit(category: Category, depth: Int) {
+        if (category.name in rows) return
+        rows[category.name] = category to depth
+        children(category.name).forEach { visit(it, depth + 1) }
+    }
+    children(null).forEach { visit(it, 0) }
+    categories.values.forEach { visit(it, 0) }
+    return rows.values.toList()
+}
+
+@Composable
+fun CategoryScreen(name: String) {
+    val ui = ui
+    val wiki = ui.wiki
+    val category = wiki.categories[name]
+    val documents = wiki.documentsIn(name)
+    val children = wiki.children(name)
+    LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = Space.x6)) {
+        item {
+            category?.parent?.let { parent ->
+                Row(Modifier.screenPadding(), verticalAlignment = Alignment.CenterVertically) {
+                    Text("상위 분류:", style = type.support, color = colors.ink2)
+                    TextAction(parent, style = type.support) { ui.nav.open(Route.CategoryPage(parent)) }
+                }
+            }
+            if (!category?.description.isNullOrEmpty()) {
+                Text(category.description, Modifier.screenPadding().padding(top = 6.dp), style = type.row, color = colors.ink)
+            }
+        }
+        if (children.isNotEmpty()) item {
+            PageHeading("하위 분류")
+            children.forEach {
+                ListRow(it.name, trailing = "문서 ${wiki.countIn(it.name)}개", kind = RowKind.LINK) { ui.nav.open(Route.CategoryPage(it.name)) }
+            }
+        }
+        item {
+            PageHeading("‘$name’ 분류의 문서 ${documents.size}개")
+            if (documents.isEmpty()) Quiet(if (children.isEmpty()) "아직 문서가 없어요." else "이 분류에 바로 속한 문서는 없어요.")
+        }
+        index(documents, ui)
+    }
+}
+
+@Composable
+fun PageHeading(text: String) {
+    Column(Modifier.screenPadding().padding(top = 24.dp, bottom = Space.x2)) {
+        Text(text, Modifier.padding(bottom = 6.dp).semantics { heading() }, style = type.section, color = colors.ink)
+        Line()
+    }
+}
+
+/** 첫 글자의 초성을 왼쪽에 붙인 문서 목록 */
+private fun LazyListScope.index(documents: List<Document>, ui: WikiUi) {
+    documents.byInitial().forEach { (initial, group) ->
+        itemsIndexed(group, key = { _, doc -> doc.id }) { i, doc ->
+            Box {
+                if (i == 0) Text(
+                    initial.toString(), Modifier.padding(start = Space.x5, top = 13.dp),
+                    style = type.item, color = colors.ink3,
+                )
+                ListRow(doc.title, Modifier.padding(start = 34.dp), kind = RowKind.LINK) { ui.open(doc) }
+            }
+        }
+    }
+}
+
+@Composable
+fun AllDocumentsScreen() {
+    val ui = ui
+    LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = Space.x6)) {
+        if (ui.wiki.documents.isEmpty()) item { Quiet("아직 문서가 없어요.") }
+        index(ui.wiki.documents, ui)
+    }
+}
+
+@Composable
+fun UncategorizedScreen() {
+    val ui = ui
+    LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = Space.x6)) {
+        if (ui.wiki.uncategorized.isEmpty()) item { Quiet("분류를 기다리는 문서가 없어요.") }
+        items(ui.wiki.uncategorized, key = { it.id }) { doc ->
+            Row(Modifier.padding(end = Space.x5), verticalAlignment = Alignment.CenterVertically) {
+                ListRow(doc.title, Modifier.weight(1f), sub = doc.firstWords(), kind = RowKind.LINK) { ui.open(doc) }
+                Chip("분류 고르기") { ui.nav.open(Sheet.Categories(doc.id)) }
+            }
+        }
+    }
+}
+
+fun Document.firstWords(): String? =
+    sections.firstOrNull()?.lines?.firstOrNull { it.isNotBlank() && photoIn(it) == null }?.let { plain(it).removePrefix("- ").take(60) }
+
+@Composable
+fun MissingScreen() {
+    val ui = ui
+    LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = Space.x6)) {
+        item { Quiet(if (ui.wiki.missing.isEmpty()) "빠진 문서가 없어요." else "다른 문서에서 언급했지만 아직 쓰지 않은 문서예요.") }
+        items(ui.wiki.missing, key = { it.first }) { (title, count) ->
+            ListRow(title, trailing = "${count}개 문서에서 언급", kind = RowKind.MISSING) { ui.openTitle(title) }
+        }
+    }
+}
+
+@Composable
+fun MemosScreen(route: Route.Memos) {
+    val ui = ui
+    val wiki = ui.wiki
+    val doc = route.docId?.let(wiki.byId::get)
+    val memos = remember(wiki, route) {
+        when {
+            doc != null -> doc.memoIds.mapNotNull(wiki.memoById::get).sortedByDescending { it.at }
+            route.waitingOnly -> wiki.waiting
+            else -> wiki.memos
+        }
+    }
+    LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = Space.x6)) {
+        item { Quiet((if (doc != null) "‘${doc.title}’ 문서의 근거가 된 메모예요. " else "") + "쓴 그대로 보관하고, AI가 고치지 않아요.") }
+        if (memos.isEmpty()) item { Quiet(if (route.waitingOnly) "자리를 기다리는 메모가 없어요." else "아직 메모가 없어요.") }
+        items(memos, key = { it.id }) { memo ->
+            Column(Modifier.screenPadding().padding(bottom = 18.dp)) {
+                Text(ui.dates.full(memo.at), Modifier.padding(bottom = 5.dp), style = type.meta, color = colors.ink3)
+                MemoBox(memo)
+                MemoUses(memo)
+            }
+        }
+    }
+}
+
+/** 메모가 쓰인 문서. 아직 자리가 없으면 넣을 문서를 고르게 한다. */
+@Composable
+fun MemoUses(memo: Memo) {
+    val ui = ui
+    val uses = ui.wiki.usesOf(memo)
+    when {
+        memo.waiting -> TextAction("문서에 넣기", style = type.support) { ui.nav.open(Sheet.Place(memo.id)) }
+        uses.isEmpty() -> Text(
+            "지금은 어느 문서에도 쓰이지 않아요", Modifier.padding(top = 5.dp), style = type.support, color = colors.ink2,
+        )
+        else -> WikiText(
+            "쓰인 문서: " + uses.joinToString(", ") { "[[${it.title}]]" },
+            Modifier.padding(top = 5.dp), type.support, colors.ink2,
+        )
+    }
+}

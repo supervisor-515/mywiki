@@ -1,14 +1,20 @@
 package com.supervisor515.mywiki.ui
 
+import androidx.compose.foundation.background
 import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.layout.size
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.ExperimentalTextApi
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.Font
@@ -17,6 +23,7 @@ import androidx.compose.ui.text.font.FontVariation
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.LineBreak
 import androidx.compose.ui.text.style.LineHeightStyle
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
@@ -81,9 +88,14 @@ class WikiType(private val family: FontFamily) {
     val section = style(21, 1.4, 700, -0.02)
     val barTitle = style(19, 1.35, 700, -0.01)
     val subsection = style(17, 1.45, 700, -0.01)
+    val pen = style(18, 1.7, 400, -0.01)
+    val lead = style(20, 1.4, 700, -0.02)
     val body = style(17, 1.7, 400, -0.01)
     val bodyCompact = style(15, 1.65, 400, -0.01)
     val item = style(16, 1.45, 600, -0.01)
+    val row = style(16, 1.45, 400, -0.01)
+    val link = style(16, 1.45, 500, -0.01)
+    val chip = style(15, 1.45, 400, -0.01)
     val support = style(14, 1.45, 400, -0.01)
     val meta = style(13, 1.4, 400, -0.01)
     val tab = style(12, 1.3, 500, -0.01)
@@ -126,8 +138,13 @@ val colors: WikiColors
     @Composable get() = LocalColors.current
 
 @Composable
-fun WikiTheme(boldText: Boolean = false, content: @Composable () -> Unit) {
-    val c = if (isSystemInDarkTheme()) DarkColors else LightColors
+fun WikiTheme(
+    boldText: Boolean = false,
+    dark: Boolean = isSystemInDarkTheme(),
+    textScale: Float = 1f,
+    content: @Composable () -> Unit,
+) {
+    val c = if (dark) DarkColors else LightColors
     val base = if (c.dark) darkColorScheme() else lightColorScheme()
     val scheme = base.copy(
         primary = c.accent, onPrimary = c.onAccent, background = c.bg, onBackground = c.ink,
@@ -138,7 +155,19 @@ fun WikiTheme(boldText: Boolean = false, content: @Composable () -> Unit) {
         CompositionLocalProvider(
             LocalColors provides c,
             LocalType provides if (boldText) BoldType else RegularType,
-            content = content,
-        )
+            LocalTextScale provides textScale,
+        ) { KeepTextScale(content) }
     }
+}
+
+private val LocalTextScale = staticCompositionLocalOf { 1f }
+
+/** 앱에서 고른 글자 크기를 적용한다. 대화상자와 시트는 폰 설정으로 돌아가므로 그 안에서 다시 불러야 한다. */
+@Composable
+fun KeepTextScale(content: @Composable () -> Unit) {
+    val density = LocalDensity.current
+    val system = LocalConfiguration.current.fontScale
+    val scale = LocalTextScale.current
+    val scaled = remember(density, system, scale) { Density(density.density, system * scale) }
+    CompositionLocalProvider(LocalDensity provides scaled, content = content)
 }

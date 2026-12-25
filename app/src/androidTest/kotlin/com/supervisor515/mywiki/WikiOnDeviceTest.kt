@@ -1,0 +1,129 @@
+package com.supervisor515.mywiki
+
+import android.content.Context
+import android.content.Intent
+import android.os.Process
+import android.util.Log
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
+import com.supervisor515.mywiki.core.wiki.Change
+import com.supervisor515.mywiki.core.wiki.Content
+import com.supervisor515.mywiki.core.wiki.Document
+import com.supervisor515.mywiki.core.wiki.Editor
+import com.supervisor515.mywiki.core.wiki.Memo
+import com.supervisor515.mywiki.core.wiki.Revision
+import com.supervisor515.mywiki.core.wiki.edit
+import com.supervisor515.mywiki.core.wiki.editable
+import com.supervisor515.mywiki.core.wiki.search
+import com.supervisor515.mywiki.data.Draft
+import com.supervisor515.mywiki.data.WikiStore
+import com.supervisor515.mywiki.data.openWikiDatabase
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.filterNotNull
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import org.junit.runner.RunWith
+import java.io.File
+import kotlin.random.Random
+
+@RunWith(AndroidJUnit4::class)
+class WikiOnDeviceTest {
+    private val instrumentation = InstrumentationRegistry.getInstrumentation()
+    private val context: Context = instrumentation.targetContext
+
+    /** 쓰는 도중 아무 때나 강제로 끝내도, 저장했다고 알린 글은 모두 남아 있어야 한다. */
+    @Test fun killedWhileWriting() = runBlocking {
+        context.deleteDatabase(VictimService.DATABASE)
+        val log = File(context.filesDir, VictimService.LOG).apply { delete() }
+        // 화면이 떠 있어야 뒤에서 도는 서비스를 시작할 수 있다.
+        val activity = instrumentation.startActivitySync(
+            Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+        )
+        val random = Random(5)
+        repeat(12) { round ->
+            activity.startService(Intent(activity, VictimService::class.java))
+            withTimeout(20_000) { while (log.pids().size <= round) delay(20) }
+            // 앱을 켜는 도중, 첫 글을 쓰는 도중, 한창 쓰는 도중을 두루 겪게 한다.
+            delay(random.nextLong(0, 900))
+            Process.killProcess(log.pids().last())
+            withTimeout(10_000) { while (File("/proc/${log.pids().last()}").exists()) delay(20) }
+
+            val database = openWikiDatabase(context, VictimService.DATABASE)
+            val store = WikiStore(database.dao())
+            store.load()
+            val wiki = store.wiki.value!!
+            val lines = log.readLines()
+            val texts = wiki.memos.map { it.text }
+            assertEquals("같은 글이 두 번 저장됨", texts.size, texts.toSet().size)
+            lines.filter { it.startsWith("memo ") }.forEach { assertTrue("$it 사라짐", it.removePrefix("memo ") in texts) }
+            val placed = wiki.memos.filterNot { it.waiting }.map { it.text }
+            lines.filter { it.startsWith("placed ") }.forEach { assertTrue("$it 안 들어감", it.removePrefix("placed ") in placed) }
+            // 마지막 초안은 초안이나 메모 중 한 곳에는 있어야 한다.
+            lines.lastOrNull { it.startsWith("draft ") }?.removePrefix("draft ")?.let { text ->
+                assertTrue("$text 초안 사라짐", text in texts || store.drafts()[Draft.NEW]?.text == text)
+            }
+            wiki.memos.filterNot { it.waiting }.forEach { assertEquals("반만 저장됨", 1, wiki.usesOf(it).size) }
+            assertEquals(wiki.byId.values.sumOf { it.rev }, store.archive().revisions.size)
+            database.close()
+        }
+        activity.finish()
+        val saved = log.readLines().count { it.startsWith("memo ") }
+        Log.i("mywiki", "강제 종료 12번, 확인한 글 ${saved}개")
+        assertTrue("시험이 글을 거의 쓰지 못했다: $saved", saved > 20)
+    }
+
+    private fun File.pids() =
+        if (exists()) readLines().filter { it.startsWith("pid ") }.map { it.removePrefix("pid ").toInt() } else emptyList()
+
+    @Test fun fastWithFiveThousandDocuments() = runBlocking {
+        context.deleteDatabase("large.db")
+        val database = openWikiDatabase(context, "large.db")
+        val words = "김치 묵은지 바다 커피 자전거 산책 여름 겨울 도서관 연결 순두부 노을 기차 시장 저녁".split(' ')
+        val random = Random(3)
+        val revisions = (1L..5000).map { id ->
+            val body = (1..6).joinToString("\n") {
+                "## 단락 $it\n" + List(16) { words.random(random) }.joinToString(" ") + " [[${words.random(random)} ${random.nextInt(6000)}]].[^$id]"
+            }
+            Revision(id, 1, id, Editor.ME, "", 0, Content(listOf("분류${id % 40}"), body = body))
+        }
+        val memos = (1L..5000).map { Memo(it, it, List(20) { words.random(random) }.joinToString(" ")) }
+        database.dao().apply(
+            Change(revisions.map { Document(it.docId, "${words.random(random)} ${it.docId}", it.content, 1, it.at) }, revisions, memos),
+            null,
+        )
+        val store = WikiStore(database.dao())
+        suspend fun time(block: suspend () -> Unit): Long {
+            val started = System.nanoTime()
+            block()
+            return (System.nanoTime() - started) / 1_000_000
+        }
+        val load = time { store.load() }
+        val wiki = store.wiki.filterNotNull().first()
+        val first = time { wiki.search("ㄱㅊ") }
+        val search = List(5) { time { wiki.search("노을 기차 시장 저녁") } }.sorted()[2]
+        val open = List(5) { i -> time { store.wiki.value!!.byId.getValue(4000L + i).sections.size } }.max()
+        val edit = List(5) { i ->
+            time { store.change { now -> byId.getValue(1L + i).let { edit(it.id, it.rev, 0, it.editable(0) + " 고침.", now) } } }
+        }.sorted()[2]
+        Log.i("mywiki", "문서 5천 개: 읽기 ${load}ms, 첫 검색 ${first}ms, 검색 ${search}ms, 문서 준비 ${open}ms, 저장 ${edit}ms")
+        database.close()
+        assertTrue("검색 ${search}ms", search < 200)
+        assertTrue("문서 준비 ${open}ms", open < 300)
+        assertTrue("저장 ${edit}ms", edit < 1_000)
+    }
+
+    @Test fun receivesSharedText() = runBlocking {
+        val model = (context.applicationContext as MyWikiApp).container.model
+        val activity = instrumentation.startActivitySync(
+            Intent(context, MainActivity::class.java).setAction(Intent.ACTION_SEND).setType("text/plain")
+                .putExtra(Intent.EXTRA_TEXT, "공유한 글").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK),
+        )
+        withTimeout(10_000) { model.savedDrafts.first { "공유한 글" in it[Draft.NEW]?.text.orEmpty() } }
+        activity.finish()
+        model.setDraft(Draft.NEW, null)
+    }
+}

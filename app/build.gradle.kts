@@ -3,6 +3,8 @@ plugins {
     alias(libs.plugins.kotlin.compose)
     alias(libs.plugins.kotlin.serialization)
     alias(libs.plugins.roborazzi)
+    alias(libs.plugins.ksp)
+    alias(libs.plugins.room)
 }
 
 // 서명 키는 GitHub Secrets에서만 온다. 없으면 이 컴퓨터의 임시 키로 서명한다.
@@ -67,6 +69,7 @@ android {
         unitTests {
             isIncludeAndroidResources = true
             all {
+                it.maxParallelForks = 3
                 it.systemProperty("robolectric.graphicsMode", "NATIVE")
                 it.systemProperty(
                     "robolectric.dependency.repo.url",
@@ -75,6 +78,11 @@ android {
             }
         }
     }
+}
+
+// 데이터베이스의 모양을 버전마다 남겨, 예전 데이터를 새 버전에서 여는 시험에 쓴다.
+room {
+    schemaDirectory("$projectDir/schemas")
 }
 
 roborazzi {
@@ -90,8 +98,12 @@ dependencies {
     implementation(libs.androidx.lifecycle.runtime.compose)
     implementation(libs.androidx.core)
     implementation(libs.androidx.browser)
+    implementation(libs.androidx.exifinterface)
     implementation(libs.coroutines.android)
     implementation(libs.serialization.json)
+    implementation(libs.room.runtime)
+    implementation(libs.room.ktx)
+    ksp(libs.room.compiler)
 
     debugImplementation(libs.compose.ui.test.manifest)
 

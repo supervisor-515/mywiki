@@ -1,0 +1,230 @@
+package com.supervisor515.mywiki.core.wiki
+
+/** 위키에 한꺼번에 일어나는 일. 저장소는 이것을 통째로 저장하거나 하나도 저장하지 않는다. */
+data class Change(
+    val documents: List<Document> = emptyList(),
+    val revisions: List<Revision> = emptyList(),
+    val memos: List<Memo> = emptyList(),
+    /** 값이 null이면 그 넘겨주기를 없앤다. */
+    val redirects: Map<String, Long?> = emptyMap(),
+    val categories: List<Category> = emptyList(),
+    val undo: Undo? = null,
+)
+
+/** 방금 한 일을 취소하는 데 필요한 것. 취소를 다시 취소할 수도 있다. */
+data class Undo(
+    /** 문서와, 그 일로 만들어진 판 번호 */
+    val revisions: Map<Long, Int>,
+    val titles: Map<Long, String> = emptyMap(),
+    val redirects: Map<String, Long?> = emptyMap(),
+    /** 메모와, 되돌릴 대기 상태 */
+    val waiting: Map<Long, Boolean> = emptyMap(),
+)
+
+class EditRefused(val reason: Reason) : Exception(reason.name) {
+    enum class Reason { TITLE_EMPTY, TITLE_TAKEN, TOO_LONG, CHANGED_MEANWHILE }
+}
+
+/** 안드로이드 데이터베이스가 한 줄로 읽을 수 있는 크기(2MB)를 넉넉히 밑도는 길이 */
+const val MAX_TEXT = 200_000
+
+/** 쓰는 중에는 조금 더 받아 두고, 저장할 때 너무 길다고 알려 준다. */
+const val MAX_DRAFT = 300_000
+const val MAX_TITLE = 100
+const val APPENDED = "새로 보탠 내용"
+
+/** 링크 문법과 부딪히는 글자를 뺀 제목 */
+fun cleanTitle(raw: String): String =
+    raw.replace(Regex("""[\[\]|#~^]"""), "").replace(Regex("""\s+"""), " ").trim().take(MAX_TITLE).trim()
+
+fun Wiki.newMemo(text: String, photos: List<String>, now: Long): Memo {
+    if (text.length > MAX_TEXT) throw EditRefused(EditRefused.Reason.TOO_LONG)
+    return Memo((memoById.keys.maxOrNull() ?: 0) + 1, now, text, photos, waiting = true)
+}
+
+fun Wiki.saveMemo(text: String, photos: List<String>, now: Long) = Change(memos = listOf(newMemo(text, photos, now)))
+
+/** 메모를 쓴 그대로 [title] 문서에 넣는다. 없는 문서면 새로 만든다. */
+fun Wiki.place(memo: Memo, title: String, now: Long): Change {
+    val name = cleanTitle(title)
+    if (name.isEmpty()) throw EditRefused(EditRefused.Reason.TITLE_EMPTY)
+    val lines = memo.text.split('\n').filter { it.isNotBlank() }.map { asWritten(it) + "[^${memo.id}]" } +
+        memo.photos.map { "![사진](photo:$it)" }
+    val doc = find(name)
+    val change = if (doc == null) {
+        create(name, "문서를 새로 만듦", Content(body = "## 개요\n" + lines.joinToString("\n")), now)
+    } else {
+        val body = lines.fold(doc.content.body) { body, line ->
+            addTo(body, APPENDED, if (photoIn(line) != null) line else "- " + line.removePrefix("- "))
+        }
+        revise(doc, Editor.ME, "새 메모 추가", doc.content.copy(body = body), now)
+    }
+    return change.copy(
+        memos = listOf(memo.copy(waiting = false)),
+        undo = change.undo?.copy(waiting = mapOf(memo.id to true)),
+    )
+}
+
+/** 메모 속 글자가 단락 제목, 각주, 사진으로 바뀌지 않게 한다. 링크와 취소선은 그대로 쓸 수 있다. */
+private fun asWritten(line: String) =
+    line.trim().removeHeading().replace(Regex("""\[\^(?=\d+\])"""), "[").replace("](photo:", "] (photo:")
+
+private fun addTo(body: String, title: String, line: String): String {
+    val sections = parseSections(body).toMutableList()
+    val at = sections.indexOfFirst { it.title == title }
+    if (at >= 0) {
+        sections[at] = sections[at].let { it.copy(lines = it.lines.dropLastWhile(String::isBlank) + line) }
+    } else {
+        val end = sections.indexOfFirst { it.title == "같이 보기" }.takeIf { it > 0 } ?: sections.size
+        sections.add(end, Section(2, title, "", listOf(line)))
+    }
+    return sections.toBody()
+}
+
+private fun Wiki.create(title: String, summary: String, content: Content, now: Long): Change {
+    val old = findAny(title)
+    val doc = old?.copy(gone = false)
+        ?: Document((byId.keys.maxOrNull() ?: 0) + 1, title, Content(), rev = 0, updatedAt = now)
+    val change = revise(doc, Editor.ME, summary, content, now, sizeBefore = 0)
+    // 살아 있는 문서가 넘겨주기보다 먼저이므로 같은 이름의 넘겨주기는 필요 없다.
+    if (title !in redirects) return change
+    return change.copy(
+        redirects = mapOf(title to null),
+        undo = change.undo?.copy(redirects = mapOf(title to redirects[title])),
+    )
+}
+
+private fun revise(
+    doc: Document,
+    by: Editor,
+    summary: String,
+    content: Content,
+    now: Long,
+    gone: Boolean = false,
+    sizeBefore: Int = if (doc.gone) 0 else doc.content.size,
+): Change {
+    if (content.body.length > MAX_TEXT) throw EditRefused(EditRefused.Reason.TOO_LONG)
+    val n = doc.rev + 1
+    val delta = (if (gone) 0 else content.size) - sizeBefore
+    return Change(
+        documents = listOf(doc.copy(content = content, rev = n, updatedAt = now, gone = gone)),
+        revisions = listOf(Revision(doc.id, n, now, by, summary, delta, content, gone)),
+        undo = Undo(mapOf(doc.id to n)),
+    )
+}
+
+// ── 직접 고치기 ──
+
+/** 고칠 때 보여 줄 글. 각주는 화면과 같은 번호로 바꿔 보여 준다. [section]이 null이면 문서 전체 */
+fun Document.editable(section: Int?): String {
+    val text = if (section == null) content.body else sections[section].lines.joinToString("\n").trim('\n')
+    return REF.replace(text) { "[^${memoIds.indexOf(it.groupValues[1].toLong()) + 1}]" }
+}
+
+/**
+ * 고친 글을 저장한다. 새로 쓴 문장은 메모로도 남겨 근거로 삼는다.
+ * @param rev 고치기 시작할 때의 판. 그 사이 문서가 바뀌었으면 거절한다.
+ * @return 바뀐 것이 없으면 null
+ */
+fun Wiki.edit(docId: Long, rev: Int, section: Int?, text: String, now: Long): Change? {
+    val doc = byId.getValue(docId)
+    if (doc.rev != rev) throw EditRefused(EditRefused.Reason.CHANGED_MEANWHILE)
+    if (text == doc.editable(section)) return null
+
+    val known = doc.sections.flatMap { it.lines }.flatMap(::sentences).mapTo(HashSet(), ::fact)
+    val memoId = (memoById.keys.maxOrNull() ?: 0) + 1
+    val written = ArrayList<String>()
+    val lines = text.replace("\r\n", "\n").split('\n').map { line ->
+        val restored = REF.replace(line) { match ->
+            match.groupValues[1].toLongOrNull()?.let { doc.memoIds.getOrNull((it - 1).toInt()) }?.let { "[^$it]" }.orEmpty()
+        }.trimEnd()
+        if (restored != restored.removeHeading() || photoIn(restored) != null) return@map restored
+        sentences(restored).joinToString("") { sentence ->
+            val fact = fact(sentence)
+            if (fact.isEmpty() || fact in known || isJoke(sentence) || onlyLinks(sentence)) return@joinToString sentence
+            written += fact
+            val end = sentence.trimEnd()
+            "$end[^$memoId]" + sentence.substring(end.length)
+        }
+    }
+    val body = if (section == null) {
+        parseSections(lines.joinToString("\n")).toBody()
+    } else {
+        doc.sections.mapIndexed { i, old -> if (i == section) old.copy(lines = lines) else old }.toBody()
+    }
+    if (body == doc.content.body) return null
+    val name = section?.let { doc.sections[it].title }.orEmpty()
+    val summary = if (name.isEmpty()) "본문 고침" else "‘$name’ 단락 고침"
+    val memos = if (written.isEmpty()) emptyList() else listOf(Memo(memoId, now, written.joinToString("\n")))
+    return revise(doc, Editor.ME, summary, doc.content.copy(body = body), now).copy(memos = memos)
+}
+
+private fun fact(sentence: String) = plain(sentence).trim().removePrefix("-").trim()
+
+private fun onlyLinks(sentence: String) =
+    parseInline(sentence).let { spans -> spans.any { it.link != null } && spans.all { it.link != null || it.text.none(Char::isLetterOrDigit) } }
+
+fun Wiki.setCategories(docId: Long, categories: List<String>, now: Long): Change? {
+    val doc = byId.getValue(docId)
+    if (categories == doc.content.categories) return null
+    val names = categories.map(::cleanTitle).filter { it.isNotEmpty() }.distinct()
+    return revise(doc, Editor.ME, "분류 고침", doc.content.copy(categories = names), now)
+        .copy(categories = names.filterNot { it in this.categories }.map(::Category))
+}
+
+fun Wiki.setLocked(docId: Long, locked: Boolean) = Change(documents = listOf(byId.getValue(docId).copy(locked = locked)))
+
+fun Wiki.rename(docId: Long, title: String, now: Long): Change? {
+    val doc = byId.getValue(docId)
+    val name = cleanTitle(title)
+    if (name.isEmpty()) throw EditRefused(EditRefused.Reason.TITLE_EMPTY)
+    if (name == doc.title) return null
+    if (byId.values.any { it.title == name }) throw EditRefused(EditRefused.Reason.TITLE_TAKEN)
+    val change = revise(doc, Editor.ME, "제목을 ‘${doc.title}’에서 바꿈", doc.content, now)
+    val moved = mapOf(doc.title to docId, name to null)
+    return change.copy(
+        documents = change.documents.map { it.copy(title = name) },
+        redirects = moved,
+        undo = change.undo?.copy(titles = mapOf(docId to doc.title), redirects = moved.mapValues { redirects[it.key] }),
+    )
+}
+
+/** 지워도 역사는 남아 있어서 언제든 되살릴 수 있다. */
+fun Wiki.delete(docId: Long, now: Long): Change {
+    val doc = byId.getValue(docId)
+    return revise(doc, Editor.ME, "문서를 지움", doc.content, now, gone = true)
+}
+
+/** [to]가 null이면 문서가 생기기 전으로 되돌린다. */
+fun Wiki.revert(docId: Long, to: Revision?, now: Long): Change {
+    val doc = byId.getValue(docId)
+    val summary = when {
+        to == null -> "새로 만든 문서를 되돌림"
+        else -> "r${to.n}로 되돌림"
+    }
+    return revise(doc, Editor.REVERT, summary, to?.content ?: doc.content, now, gone = to?.gone ?: true)
+}
+
+/**
+ * 방금 한 일을 취소한다.
+ * @param before 각 문서의 바로 앞 판. 새로 만든 문서면 없다.
+ */
+fun Wiki.undo(undo: Undo, before: Map<Long, Revision>, now: Long): Change {
+    if (undo.revisions.any { (id, n) -> byId[id]?.rev != n }) throw EditRefused(EditRefused.Reason.CHANGED_MEANWHILE)
+    if (undo.titles.any { (id, title) -> byId.values.any { it.title == title && it.id != id } }) {
+        throw EditRefused(EditRefused.Reason.TITLE_TAKEN)
+    }
+    val parts = undo.revisions.keys.map { revert(it, before[it], now) }
+    return Change(
+        documents = parts.flatMap { it.documents }.map { it.copy(title = undo.titles[it.id] ?: it.title) },
+        revisions = parts.flatMap { it.revisions },
+        memos = undo.waiting.map { (id, waiting) -> memoById.getValue(id).copy(waiting = waiting) },
+        redirects = undo.redirects,
+        undo = Undo(
+            revisions = undo.revisions.mapValues { it.value + 1 },
+            titles = undo.titles.mapValues { byId.getValue(it.key).title },
+            redirects = undo.redirects.mapValues { redirects[it.key] },
+            waiting = undo.waiting.mapValues { memoById.getValue(it.key).waiting },
+        ),
+    )
+}

@@ -7,15 +7,18 @@ import androidx.browser.customtabs.CustomTabsIntent
 import androidx.core.net.toUri
 import com.supervisor515.mywiki.core.ai.ChatGptClient
 import com.supervisor515.mywiki.core.auth.ChatGptAuth
+import com.supervisor515.mywiki.data.Photos
+import com.supervisor515.mywiki.data.WikiStore
+import com.supervisor515.mywiki.data.openWikiDatabase
 import com.supervisor515.mywiki.signin.SignInController
 import com.supervisor515.mywiki.signin.SignInService
+import java.io.File
+import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 import okhttp3.OkHttpClient
-import java.io.File
-import java.util.concurrent.TimeUnit
 
 class MyWikiApp : Application() {
     val container by lazy { AppContainer(this) }
@@ -42,7 +45,9 @@ class AppContainer(app: Application) {
         },
         donePage = DONE_PAGE.replace("{app}", app.packageName),
     )
-    val connection = Connection(auth, ChatGptClient(http, auth), signIn, Prefs(app), scope)
+    val prefs = Prefs(app)
+    val connection = Connection(auth, ChatGptClient(http, auth), signIn, prefs, scope)
+    val model = WikiModel(WikiStore(openWikiDatabase(app).dao()), Photos(File(app.filesDir, "photos")), scope)
 
     init {
         scope.launch { auth.load() }

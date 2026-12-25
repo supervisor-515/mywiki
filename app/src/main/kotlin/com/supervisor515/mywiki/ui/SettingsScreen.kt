@@ -5,12 +5,14 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -30,11 +32,14 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import com.supervisor515.mywiki.AccountState
 import com.supervisor515.mywiki.ConnectionState
+import com.supervisor515.mywiki.Look
 import com.supervisor515.mywiki.R
+import com.supervisor515.mywiki.Theme
 import com.supervisor515.mywiki.signin.SignInStatus
 
 @Composable
-fun SettingsScreen(state: ConnectionState, version: String, actions: Actions, onOpenTrial: () -> Unit) {
+fun SettingsScreen(state: ConnectionState, version: String, actions: Actions, look: Look, onOpenTrial: () -> Unit) {
+    val nav = ui.nav
     var choosingModel by rememberSaveable { mutableStateOf(false) }
     var signingOut by rememberSaveable { mutableStateOf(false) }
 
@@ -49,7 +54,24 @@ fun SettingsScreen(state: ConnectionState, version: String, actions: Actions, on
             state.account is AccountState.SignedOut -> SignedOut(state, state.account, actions)
         }
         Band()
+        SectionCap("내 위키 보관")
+        SettingRow("파일로 내보내기", sub = "모든 문서와 메모, 사진, 역사를 한 파일로 저장해요", onClick = actions.export)
+        Band()
+        SectionCap("화면")
+        Column(Modifier.screenPadding()) {
+            Text("테마", Modifier.padding(top = 6.dp, bottom = Space.x2), style = type.row, color = colors.ink)
+            Segments(listOf(Theme.AUTO to "기기 설정", Theme.LIGHT to "라이트", Theme.DARK to "다크"), look.theme) {
+                actions.setLook(look.copy(theme = it))
+            }
+            Text("글자 크기", Modifier.padding(top = Space.x4, bottom = Space.x2), style = type.row, color = colors.ink)
+            Segments(listOf(90 to "작게", 100 to "보통", 120 to "크게", 150 to "더 크게"), look.size) {
+                actions.setLook(look.copy(size = it))
+            }
+            Text("초당순두부를 먹으려고 40분을 기다렸다.", Modifier.padding(top = Space.x3), style = type.body, color = colors.ink)
+        }
+        Band()
         SectionCap("앱 정보")
+        SettingRow("글꼴", sub = "Wanted Sans, SIL Open Font License") { nav.open(Sheet.FontLicense) }
         SettingRow("버전", value = version)
         Spacer(Modifier.height(Space.x6))
     }
@@ -185,20 +207,20 @@ fun Notice(text: String, code: String? = null) {
 }
 
 @Composable
-private fun WikiDialog(title: String, onDismiss: () -> Unit, content: @Composable ColumnScope.() -> Unit) {
+fun WikiDialog(title: String, onDismiss: () -> Unit, content: @Composable ColumnScope.() -> Unit) {
     Dialog(onDismiss) {
-        Column(
+        KeepTextScale { Column(
             Modifier.fillMaxWidth().background(colors.sheet, RoundedCornerShape(20.dp))
                 .verticalScroll(rememberScrollState()).padding(Space.x5),
             verticalArrangement = Arrangement.spacedBy(Space.x3),
         ) {
             Text(title, Modifier.semantics { heading() }, style = type.barTitle, color = colors.ink)
             content()
-        }
+        } }
     }
 }
 
 @Composable
-private fun DialogButtons(content: @Composable androidx.compose.foundation.layout.RowScope.() -> Unit) {
+fun DialogButtons(content: @Composable RowScope.() -> Unit) {
     Row(Modifier.padding(top = Space.x2), horizontalArrangement = Arrangement.spacedBy(Space.x2), content = content)
 }

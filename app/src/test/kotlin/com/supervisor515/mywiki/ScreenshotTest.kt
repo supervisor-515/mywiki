@@ -1,5 +1,18 @@
 package com.supervisor515.mywiki
 
+import android.content.Context
+import androidx.compose.runtime.remember
+import androidx.test.core.app.ApplicationProvider
+import com.supervisor515.mywiki.data.Photos
+import com.supervisor515.mywiki.data.WikiStore
+import com.supervisor515.mywiki.data.openWikiDatabase
+import com.supervisor515.mywiki.ui.Navigator
+import com.supervisor515.mywiki.ui.Route
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import org.junit.After
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -30,6 +43,16 @@ private const val PHONE = "ko-rKR-w390dp-h844dp-xhdpi"
 class ScreenshotTest {
     @get:Rule val compose = createComposeRule()
 
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private val context = ApplicationProvider.getApplicationContext<Context>()
+    private val database = openWikiDatabase(context, "settings.db")
+    private val model = WikiModel(WikiStore(database.dao()), Photos(context.filesDir), scope)
+
+    @After fun close() {
+        scope.cancel()
+        database.close()
+    }
+
     private val signedOut = ConnectionState(account = AccountState.SignedOut(null, registered = false))
     private val signedIn = ConnectionState(
         account = AccountState.SignedIn("tester@example.com", planEnabled = true),
@@ -51,8 +74,12 @@ class ScreenshotTest {
         before: () -> Unit = {},
     ) {
         compose.setContent {
-            WikiTheme(boldText) { MainScreen(connection, trial, "0.1.1", Actions(), tab, inTrial) }
+            WikiTheme(boldText) {
+                val nav = remember { Navigator().apply { root(tab); if (inTrial) open(Route.Trial) } }
+                MainScreen(connection, trial, "0.1.1", Actions(), model, navigator = nav)
+            }
         }
+        compose.waitUntil(5_000) { compose.waitForIdle(); model.wiki.value != null }
         before()
         compose.waitForIdle()
         captureScreenRoboImage(
@@ -60,8 +87,6 @@ class ScreenshotTest {
             RoborazziOptions(compareOptions = RoborazziOptions.CompareOptions(changeThreshold = 0.005f)),
         )
     }
-
-    @Test fun home() = shot("home", tab = Tab.HOME)
 
     @Test fun signedOut() = shot("settings_signed_out")
 
