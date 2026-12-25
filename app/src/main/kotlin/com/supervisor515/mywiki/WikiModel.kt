@@ -167,6 +167,18 @@ class WikiModel(
         tidying.start()
     }
 
+    /** 커밋 글만 보고 정리했던 것을 코드까지 보고 다시 채운다. 넣었던 문서에 이어서 넣는다. */
+    fun deepen(memoIds: List<Long>) = attempt {
+        store.queue(
+            memoIds.mapNotNull { id ->
+                val job = jobs.value[id] ?: return@mapNotNull null
+                val doc = job.report?.live?.firstOrNull()?.let { wiki.value?.byId?.get(it.docId) }?.takeUnless { it.gone }
+                TidyJob(job.task.copy(target = doc?.title ?: job.task.target))
+            },
+        )
+        tidying.start()
+    }
+
     /** 사용자가 시킨 것을 웹에서 찾아 [title] 문서를 채운다. 시킨 말은 메모로 남는다. */
     fun research(title: String, question: String, onQueued: (memoId: Long) -> Unit) = attempt {
         val text = question.trim().ifEmpty { "‘$title’ 문서에 빠져 있는 내용을 조사하기" }

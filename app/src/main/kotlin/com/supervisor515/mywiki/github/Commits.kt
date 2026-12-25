@@ -7,12 +7,15 @@ import androidx.core.content.edit
 import com.supervisor515.mywiki.EncryptedText
 import com.supervisor515.mywiki.core.github.GitHub
 import com.supervisor515.mywiki.core.github.GitHubProblem
+import com.supervisor515.mywiki.core.github.Looker
 import com.supervisor515.mywiki.core.github.Repo
 import com.supervisor515.mywiki.core.github.Seen
+import com.supervisor515.mywiki.core.github.Want
 import com.supervisor515.mywiki.core.github.collect
 import com.supervisor515.mywiki.core.github.docOf
 import com.supervisor515.mywiki.core.github.knows
 import com.supervisor515.mywiki.core.github.lastRecorded
+import com.supervisor515.mywiki.core.github.look
 import com.supervisor515.mywiki.core.tidy.TidyMode
 import com.supervisor515.mywiki.core.tidy.TidyTask
 import com.supervisor515.mywiki.core.wiki.saveMemo
@@ -46,6 +49,7 @@ import kotlinx.serialization.json.Json
  * @property last 위키에 GitHub 작업이 마지막으로 적힌 날
  * @property repos 토큰으로 읽을 수 있는 리포. 아직 읽지 않았으면 null
  * @property off 가져오지 않을 리포
+ * @property code 커밋 글만으로 모자라면 바뀐 코드도 AI에게 보여 준다.
  * @property reading 지금 읽고 있는 리포
  * @property found 마지막으로 가져온 커밋과 리포의 수
  */
@@ -56,6 +60,7 @@ data class CommitState(
     val last: LocalDate? = null,
     val repos: List<Repo>? = null,
     val off: Set<String> = emptySet(),
+    val code: Boolean = true,
     val checkedAt: Long? = null,
     val busy: Boolean = false,
     val reading: String? = null,
@@ -84,7 +89,7 @@ class Commits(
     private val schedule: (Boolean) -> Unit = {},
     private val clock: () -> Long = System::currentTimeMillis,
     private val zone: () -> ZoneId = ZoneId::systemDefault,
-) {
+) : Looker {
     private val prefs: SharedPreferences = context.getSharedPreferences("github", Context.MODE_PRIVATE)
     private val lock = Mutex()
     private val seenFormat = MapSerializer(String.serializer(), Seen.serializer())
@@ -95,6 +100,7 @@ class Commits(
             on = prefs.getLong("start", 0) > 0,
             expires = prefs.getLong("expires", 0).takeIf { it > 0 },
             off = prefs.getStringSet("off", null).orEmpty().toSet(),
+            code = prefs.getBoolean("code", true),
             checkedAt = prefs.getLong("checked_at", 0).takeIf { it > 0 },
             problem = prefs.getString("problem", null)?.let { kind ->
                 GitHubProblem.Kind.entries.find { it.name == kind }?.let { GitHubProblem(it, prefs.getString("problem_code", null).orEmpty()) }
@@ -122,10 +128,11 @@ class Commits(
         secret.save(token)
         val same = owner.login == current.value.login
         prefs.edit {
-            if (!same) clear()
+            // 코드를 보지 말라고 한 것은 계정이 바뀌어도 지킨다.
+            if (!same) clear().putBoolean("code", current.value.code)
             putString("login", owner.login).putLong("expires", owner.expires ?: 0)
         }
-        current.update { (if (same) it else CommitState(busy = true)).copy(login = owner.login, expires = owner.expires, repos = repos, last = last) }
+        current.update { (if (same) it else CommitState(busy = true, code = it.code)).copy(login = owner.login, expires = owner.expires, repos = repos, last = last) }
         remember(null)
         if (current.value.on) collect()
     }
@@ -144,13 +151,27 @@ class Commits(
         current.update { it.copy(off = next) }
     }
 
+    fun setCode(on: Boolean) {
+        prefs.edit { putBoolean("code", on) }
+        current.update { it.copy(code = on) }
+    }
+
+    override suspend fun allowed(repo: String) = current.value.let { it.login != null && it.code && repo !in it.off } && secret.load() != null
+
+    override suspend fun look(repo: String, wants: List<Want>): String {
+        // 정리하는 사이에 껐으면 더 보여 주지 않는다.
+        val token = secret.load()
+        return if (token == null || !allowed(repo)) "(더 볼 수 없음)" else github(token).look(repo, wants)
+    }
+
     /** 토큰을 지운다. 이미 정리한 문서와 메모는 그대로 둔다. */
     fun disconnect() = scope.launch {
         lock.withLock {
             schedule(false)
             secret.delete()
-            prefs.edit { clear() }
-            current.value = CommitState()
+            val code = current.value.code
+            prefs.edit { clear().putBoolean("code", code) }
+            current.value = CommitState(code = code)
         }
     }
 

@@ -1,5 +1,6 @@
 package com.supervisor515.mywiki.core.tidy
 
+import com.supervisor515.mywiki.core.github.Want
 import com.supervisor515.mywiki.core.wiki.InfoRow
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
@@ -81,6 +82,14 @@ data class WrittenSection(
     val text: String,
 )
 
+/** 코드를 더 볼지 물었을 때의 답 */
+@Serializable
+data class Looked(val notes: List<Note> = emptyList(), val requests: List<Want> = emptyList()) {
+    /** @property commit 이 일을 한 커밋. 여럿에 걸치면 비운다. */
+    @Serializable
+    data class Note(val commit: String = "", val text: String)
+}
+
 /** 검수 단계의 답 */
 @Serializable
 data class Review(val problems: List<Problem> = emptyList()) {
@@ -145,6 +154,7 @@ internal object Schema {
     )
     val shelved = record("title" to text, "categories" to list(text), "parent" to maybe, "aliases" to list(text), "newCategories" to newCategories)
     val review = record("problems" to list(record("sentence" to text, "why" to text)))
+    val looked = record("notes" to list(record("commit" to text, "text" to text)), "requests" to list(record("kind" to text, "ref" to text, "path" to text)))
     val shortened = record("text" to text)
     val untangled = record("fixes" to list(record("id" to type("integer"), "action" to text, "text" to text)))
 }

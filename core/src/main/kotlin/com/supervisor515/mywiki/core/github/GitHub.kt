@@ -57,6 +57,7 @@ data class Owner(val login: String, val expires: Long?)
 
 private const val PAGE = 100
 private const val MAX_PAGES = 10
+private const val MAX_BYTES = 200_000L
 
 /** GitHub에서 읽기만 한다. */
 class GitHub(
@@ -96,15 +97,32 @@ class GitHub(
         var files = emptyList<Changed>()
         for (page in 1..MAX_PAGES) {
             val body = call("repos/$repo/compare/$from...$to", "per_page" to "$PAGE", "page" to "$page") { parseObject(it.body.string()) ?: throw notJson() }
-            if (page == 1) files = body.objects("files").map {
-                Changed(it.str("filename").orEmpty(), it.str("additions")?.toIntOrNull() ?: 0, it.str("deletions")?.toIntOrNull() ?: 0, it.str("patch").orEmpty())
-            }
+            if (page == 1) files = body.files()
             val read = body.objects("commits")
             read.mapNotNullTo(commits, ::commit)
             if (read.size < PAGE) break
         }
         return Compared(commits, files)
     }
+
+    /** 커밋 하나가 바꾼 파일 */
+    suspend fun changes(repo: String, sha: String): List<Changed> =
+        call("repos/$repo/commits/$sha") { parseObject(it.body.string()) ?: throw notJson() }.files()
+
+    /** 파일의 글. 글이 아니면 null */
+    suspend fun file(repo: String, path: String, sha: String?): String? {
+        val query = listOfNotNull(sha?.let { "ref" to it }).toTypedArray()
+        return call("repos/$repo/contents/${safePath(path)}", *query, accept = "application/vnd.github.raw+json") { response ->
+            val source = response.body.source()
+            source.request(MAX_BYTES)
+            source.buffer.readUtf8(minOf(source.buffer.size, MAX_BYTES))
+        }.takeIf { '\u0000' !in it }
+    }
+
+    /** 지금 리포에 있는 파일의 경로 */
+    suspend fun paths(repo: String): List<String> =
+        call("repos/$repo/git/trees/HEAD", "recursive" to "1") { parseObject(it.body.string()) ?: throw notJson() }
+            .objects("tree").filter { it.str("type") == "blob" }.mapNotNull { it.str("path") }
 
     private fun commit(item: JsonObject): Commit? {
         val commit = item.obj("commit") ?: return null
@@ -128,10 +146,10 @@ class GitHub(
         return all
     }
 
-    private suspend fun <T> call(path: String, vararg query: Pair<String, String>, read: (Response) -> T): T {
+    private suspend fun <T> call(path: String, vararg query: Pair<String, String>, accept: String = "application/vnd.github+json", read: (Response) -> T): T {
         val url = "$base/$path".toHttpUrl().newBuilder().apply { query.forEach { (k, v) -> addQueryParameter(k, v) } }.build()
         val request = Request.Builder().url(url).header("Authorization", "Bearer $token")
-            .header("Accept", "application/vnd.github+json").header("X-GitHub-Api-Version", "2022-11-28").build()
+            .header("Accept", accept).header("X-GitHub-Api-Version", "2022-11-28").build()
         try {
             return http.send(request, io) { response ->
                 if (!response.isSuccessful) throw problem(response)
@@ -148,6 +166,10 @@ class GitHub(
         fun notJson() = GitHubProblem(GitHubProblem.Kind.TEMPORARY, "not_json")
 
         fun JsonObject.objects(key: String) = (this[key] as? JsonArray).orEmpty().filterIsInstance<JsonObject>()
+
+        fun JsonObject.files() = objects("files").map {
+            Changed(it.str("filename").orEmpty(), it.str("additions")?.toIntOrNull() ?: 0, it.str("deletions")?.toIntOrNull() ?: 0, it.str("patch").orEmpty())
+        }
 
         fun Response.list(): List<JsonObject> {
             val parsed: JsonElement = try {

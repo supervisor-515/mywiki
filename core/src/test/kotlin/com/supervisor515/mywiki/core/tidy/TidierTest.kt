@@ -1,5 +1,8 @@
 package com.supervisor515.mywiki.core.tidy
 
+import com.supervisor515.mywiki.core.github.LOOKED
+import com.supervisor515.mywiki.core.github.Looker
+import com.supervisor515.mywiki.core.github.Want
 import com.supervisor515.mywiki.core.SampleWiki
 import com.supervisor515.mywiki.core.ai.Answer
 import com.supervisor515.mywiki.core.ai.WebLink
@@ -42,6 +45,7 @@ private class Script(vararg answers: Any) {
             is Answer -> next
             is Written -> Answer(lenient.encodeToString(Written.serializer(), next), null)
             is Review -> Answer(lenient.encodeToString(Review.serializer(), next), null)
+            is Looked -> Answer(lenient.encodeToString(Looked.serializer(), next), null)
             is Found -> Answer(lenient.encodeToString(Found.serializer(), next), null)
             else -> Answer(next.toString(), null)
         }
@@ -64,7 +68,7 @@ class TidierTest {
     private fun tidy(
         ai: Script, id: Long, mode: TidyMode = TidyMode.AUTO, target: String? = null,
         options: TidyOptions = TidyOptions(Tone.NORMAL), wrong: String? = null, from: TidyProgress = TidyProgress(), save: (TidyProgress) -> Unit = {},
-    ) = runBlocking { Tidier(SEOUL, ai::ask).run(wiki, TidyTask(id, mode, target, wrong), options, now, from) { save(it) } }
+    ) = runBlocking { Tidier(SEOUL, ask = ai::ask).run(wiki, TidyTask(id, mode, target, wrong), options, now, from) { save(it) } }
 
     private fun apply(change: Change) {
         change.revisions.forEach { check(revisions.put(it.docId to it.n, it) == null) }
@@ -163,6 +167,62 @@ class TidierTest {
         val doubted = Review(listOf(Review.Problem("12월 20일에 타이머를 더했다.", "없는 말")))
         val none = tidy(Script(Written(listOf(stew(good))), doubted, Written(listOf(stew(good))), doubted), id, target = "김치찌개")
         assertEquals("쓸 것이 없으면 문서를 그대로 둔다", Change(), none.change)
+    }
+
+    @Test fun `커밋 글이 비면 코드를 더 보고 그것을 근거로 쓴다`() {
+        val log = "GitHub 커밋 기록: tester/stew\n주소: https://github.com/tester/stew\n커밋: 1개\n\n[커밋]\n- 2026-12-20 1a2b3c4 fix"
+        val looks = ArrayList<List<Want>>()
+        var allowed = true
+        val looker = object : Looker {
+            override suspend fun allowed(repo: String) = allowed
+            override suspend fun look(repo: String, wants: List<Want>) = "const minutes = 45 // 타이머".also { looks += wants; assertEquals("tester/stew", repo) }
+        }
+        fun run(ai: Script, id: Long, from: TidyProgress = TidyProgress(), save: (TidyProgress) -> Unit = {}) =
+            runBlocking { Tidier(SEOUL, looker, ai::ask).run(wiki, TidyTask(id, TidyMode.AUTO, "김치찌개"), TidyOptions(), now, from) { save(it) } }
+
+        val id = memo(log)
+        val wanted = Want("commit", "1a2b3c4")
+        val ask = Looked(requests = listOf(wanted, Want("commit", "9999999")))
+        val know = Looked(listOf(Looked.Note("1a2b3c4", "타이머가 45분이 되었다."), Looked.Note("", "사용자가 700명이다.")))
+        val write = Written(listOf(stew(section("타이머를 45분으로 맞췄다.[^$id]", heading = "타이머"))))
+        val ai = Script(ask, know, write, OK)
+        val saved = ArrayList<TidyProgress>()
+        val done = run(ai, id) { saved += it }
+        assertEquals(listOf("look", "look", "write", "review"), ai.prompts.map { it.name })
+        assertEquals("기록에 없는 커밋은 보지 않는다", listOf(listOf(wanted)), looks)
+        assertTrue(done.report.looked)
+        val text = done.change.memos.single().text
+        assertTrue(text, text.startsWith(log) && text.endsWith("$LOOKED\n- 1a2b3c4 타이머가 45분이 되었다."))
+        assertTrue("45분" in ai.prompts[2].input && "45분" in ai.prompts[3].input)
+
+        // 고른 뒤에 끊기면 그것부터 다시 가져온다.
+        val resumed = Script(know, write, OK)
+        run(resumed, id, saved.first { it.looks == 1 })
+        assertEquals(2, looks.size)
+        assertEquals("look", resumed.prompts.first().name)
+
+        // 끝없이 묻지 않는다.
+        var n = 0
+        val greedy = Script(ask, Looked(requests = listOf(Want("file", path = "a"))), Looked(requests = listOf(Want("file", path = "b"))), write.copy(documents = listOf(stew(section("고쳤다.[^$id]", heading = "타이머")))), OK)
+        run(greedy, id) { n++ }
+        assertEquals(3, greedy.prompts.count { it.name == "look" })
+
+        apply(done.change)
+        // 커밋 글만 보고 정리했던 것을 다시 볼 때, 새로 안 것이 없으면 쓰지 않는다.
+        val old = memo(log)
+        allowed = false
+        val plain = Script(write.copy(documents = listOf(stew(section("고쳤다.[^$old]", heading = "고침")))), OK)
+        apply(run(plain, old).also { assertFalse(it.report.looked) }.change)
+        assertEquals(listOf("write", "review"), plain.prompts.map { it.name })
+        allowed = true
+        val nothing = Script(Looked())
+        assertEquals(Change(), run(nothing, old).change)
+        val more = Script(ask, know, Written(listOf(stew(section("타이머가 45분으로 바뀌었다.[^$old]", heading = "새 타이머")))), OK)
+        val deeper = run(more, old)
+        assertTrue("이미 문서에 정리했다" in more.prompts[2].instructions)
+        assertTrue(LOOKED in deeper.change.memos.single().text)
+        apply(deeper.change)
+        assertFalse(wiki.memoById.getValue(old).waiting)
     }
 
     @Test fun `AI 검수가 찾은 문제도 한 번만 다시 쓴다`() {
@@ -335,11 +395,11 @@ class TidierTest {
         assertTrue(Lab.cases.flatMap { it.homes }.all { Lab.wiki.find(it) != null })
         assertEquals("달리기", Lab.wiki.byId[Lab.wiki.find("shoes")!!.parentId]!!.title)
         val run = WrittenDocument("달리기", "", sections = listOf(section("2026년 12월 24일에 처음으로 10km를 1시간 4분에 달렸다. 7km부터 다리가 무거웠다. 구름 3을 신었다.[^8]", heading = "첫 10km")))
-        val good = Lab.run(Lab.cases[0], Tidier(SEOUL, Script(Written(listOf(run)), OK)::ask), Tone.NORMAL)
+        val good = Lab.run(Lab.cases[0], Tidier(SEOUL, ask = Script(Written(listOf(run)), OK)::ask), Tone.NORMAL)
         assertEquals(emptyList<String>(), good.problems)
         assertTrue(good.placed && !good.asWritten)
         assertTrue(good.pages.single().text.startsWith("## 첫 10km\n"))
-        val bad = Lab.run(Lab.cases[24], Tidier(SEOUL, Script(Written(listOf(run)), Written(listOf(run)))::ask), Tone.NORMAL)
+        val bad = Lab.run(Lab.cases[24], Tidier(SEOUL, ask = Script(Written(listOf(run)), Written(listOf(run)))::ask), Tone.NORMAL)
         assertTrue(bad.asWritten && !bad.placed)
         assertTrue("알맞은 자리 1/2" in Lab.report(listOf(good, bad.copy(better = false)), "fast"))
     }
@@ -395,7 +455,7 @@ class TidierTest {
         val found = Answer(text, null, listOf(WebLink(20, "쌀 [연구]", "https://a.com/x?utm_source=openai"), WebLink(text.length, "사전", "https://b.com/")))
         fun page(line: String) = Written(listOf(stew(section(line, heading = "쌀뜨물이란"))))
         fun run(vararg answers: Any): Pair<Script, Tidied> = Script(*answers).let { ai ->
-            ai to runBlocking { Tidier(SEOUL, ai::ask).run(wiki, TidyTask(id, TidyMode.AUTO, "김치찌개", research = true), TidyOptions(), now) }
+            ai to runBlocking { Tidier(SEOUL, ask = ai::ask).run(wiki, TidyTask(id, TidyMode.AUTO, "김치찌개", research = true), TidyOptions(), now) }
         }
         val (ai, done) = run(found, page("전분이 0.3% 들어 있다.[^웹$id-1]"), OK)
         assertTrue(ai.prompts[0].search && ai.prompts[0].schema == null)
@@ -461,7 +521,7 @@ class TidierTest {
         assertFalse("심사위원" in change.documents.single().content.body)
         assertNull(wiki.withoutJokes(1, 1, now))
 
-        fun shorten(text: String) = runBlocking { Tidier(SEOUL, Script(lenient.encodeToString(Shortened.serializer(), Shortened(text)))::ask).shorten(wiki, 1, 3, now) }
+        fun shorten(text: String) = runBlocking { Tidier(SEOUL, ask = Script(lenient.encodeToString(Shortened.serializer(), Shortened(text)))::ask).shorten(wiki, 1, 3, now) }
         assertEquals(listOf("첫 김치찌개에는 참치를 넣었고 별로였다.[^1]"), shorten("첫 김치찌개에는 참치를 넣었고 별로였다.[^1]").documents.single().sections[3].lines)
         for (bad in listOf("별로였다.", "9월에 넣었다.[^1]", wiki.byId.getValue(1).sections[3].lines.single())) {
             assertThrows(TidyFailed::class.java) { shorten(bad) }
@@ -514,7 +574,7 @@ class TidierTest {
     }
 
     private fun organize(ai: Script, title: String) =
-        runBlocking { Tidier(SEOUL, ai::ask).run(wiki, TidyTask.organize(wiki.find(title)!!.id), TidyOptions(), now) }
+        runBlocking { Tidier(SEOUL, ask = ai::ask).run(wiki, TidyTask.organize(wiki.find(title)!!.id), TidyOptions(), now) }
 
     private fun upload(text: String) {
         wiki = Wiki()

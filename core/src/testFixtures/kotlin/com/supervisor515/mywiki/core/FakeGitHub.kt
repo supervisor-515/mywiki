@@ -68,7 +68,16 @@ class FakeGitHub : AutoCloseable {
         val repo = repos.find { it.name == path[1] + "/" + path[2] } ?: return error(404)
         return when (path[3]) {
             "branches" -> FakeDrive.json(repo.branches.entries.toList().page().joinToString(",", "[", "]") { """{"name":"${it.key}","commit":{"sha":"${it.value}"}}""" })
-            "commits" -> {
+            "contents" -> {
+                val file = path.drop(4).joinToString("/")
+                val text = (query("ref")?.let { ref -> repo.commits.values.filter { it.sha.startsWith(ref) } } ?: repo.commits.values.reversed()).firstNotNullOfOrNull { it.files[file] }
+                MockResponse.Builder().body(text ?: return error(404)).build()
+            }
+            "git" -> FakeDrive.json("""{"tree":${repo.commits.values.flatMap { it.files.keys }.distinct().joinToString(",", "[", "]") { """{"type":"blob","path":"$it"}""" }}}""")
+            "commits" -> if (path.size > 4) {
+                val item = repo.commits.values.find { it.sha.startsWith(path[4]) } ?: return error(404)
+                FakeDrive.json("""{"sha":"${item.sha}","files":${item.files.entries.show()}}""")
+            } else {
                 if (repo.commits.isEmpty()) return error(409)
                 val all = repo.reach(repo.branches.getValue(query("sha")!!)).map(repo.commits::getValue).sortedByDescending { it.at }
                 val since = query("since")?.let(Instant::parse)
@@ -80,12 +89,14 @@ class FakeGitHub : AutoCloseable {
                 if (from !in repo.commits) return error(404)
                 val new = (repo.reach(to) - repo.reach(from)).map(repo.commits::getValue).sortedBy { it.at }
                 val files = if (page > 1) emptyList() else new.flatMap { it.files.entries }
-                FakeDrive.json("""{"commits":${new.page().joinToString(",", "[", "]") { it.show() }},"files":${files.joinToString(",", "[", "]") {
-                    """{"filename":"${it.key}","additions":${it.value.lines().size},"deletions":0,"patch":${JsonPrimitive("@@ -0,0 +1 @@\n" + it.value.lines().joinToString("\n") { line -> "+$line" })}}"""
-                }}}""")
+                FakeDrive.json("""{"commits":${new.page().joinToString(",", "[", "]") { it.show() }},"files":${files.show()}}""")
             }
             else -> error(404)
         }
+    }
+
+    private fun Collection<Map.Entry<String, String>>.show() = joinToString(",", "[", "]") {
+        """{"filename":"${it.key}","additions":${it.value.lines().size},"deletions":0,"patch":${JsonPrimitive("@@ -0,0 +1 @@\n" + it.value.lines().joinToString("\n") { line -> "+$line" })}}"""
     }
 
     private fun Item.show() = """{"sha":"$sha","author":{"login":"${if (bot) "github-actions[bot]" else "tester"}","type":"${if (bot) "Bot" else "User"}"},

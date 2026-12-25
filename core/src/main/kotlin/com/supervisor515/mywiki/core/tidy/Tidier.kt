@@ -1,7 +1,13 @@
 package com.supervisor515.mywiki.core.tidy
 
 import com.supervisor515.mywiki.core.ai.Answer
+import com.supervisor515.mywiki.core.github.LOOKED
+import com.supervisor515.mywiki.core.github.Looker
+import com.supervisor515.mywiki.core.github.Want
 import com.supervisor515.mywiki.core.github.commitRepo
+import com.supervisor515.mywiki.core.github.commitsIn
+import com.supervisor515.mywiki.core.github.isThin
+import com.supervisor515.mywiki.core.github.withoutSecrets
 import com.supervisor515.mywiki.core.wiki.Change
 import com.supervisor515.mywiki.core.wiki.Document
 import com.supervisor515.mywiki.core.wiki.EditRefused
@@ -36,15 +42,21 @@ private const val MAX_SOURCES = 20_000
 /** 문서 목록에 올릴 개수. 더 많으면 메모와 가까운 것만 올린다. */
 private const val MAX_LISTED = 200
 
+/** 코드를 볼지 묻는 횟수. 처음은 커밋 기록만 보여 주고, 두 번까지 고른 것을 보여 준다. */
+private const val MAX_LOOKS = 3
+private const val MAX_NOTES = 40
+private const val MAX_NOTE = 500
+
 private val QUOTED = Regex("“(.+?)”")
 
 class TidyFailed(message: String) : Exception(message)
 
 /**
  * 메모를 정리한다. 통신과 저장은 바깥에 맡기고, 여기서는 순서와 규칙만 다룬다.
+ * @param looker 커밋 글만으로 모자랄 때 코드를 보는 길
  * @param ask AI에게 묻는다. 실패하면 예외를 던지고, 다음에 [TidyProgress]부터 이어서 한다.
  */
-class Tidier(private val zone: ZoneId, private val ask: suspend (Prompt) -> Answer) {
+class Tidier(private val zone: ZoneId, private val looker: Looker? = null, private val ask: suspend (Prompt) -> Answer) {
 
     /**
      * @param save 한 단계가 끝날 때마다 불린다.
@@ -67,9 +79,12 @@ class Tidier(private val zone: ZoneId, private val ask: suspend (Prompt) -> Answ
     }
 
     private inner class Run(
-        val wiki: Wiki, val memo: Memo, val task: TidyTask, val options: TidyOptions, val now: Long,
+        val wiki: Wiki, private val first: Memo, val task: TidyTask, val options: TidyOptions, val now: Long,
         var progress: TidyProgress, val save: suspend (TidyProgress) -> Unit,
     ) {
+        /** 코드에서 확인한 것도 근거로 남도록 커밋 기록에 이어 적는다. */
+        val memo get() = if (progress.notes.isEmpty()) first else first.copy(text = first.text + "\n\n$LOOKED\n" + progress.notes.joinToString("\n") { "- $it" })
+
         suspend fun update(next: TidyProgress) {
             progress = next
             save(next)
@@ -79,7 +94,7 @@ class Tidier(private val zone: ZoneId, private val ask: suspend (Prompt) -> Answ
         private val organized = task.docId?.let(wiki.byId::get)?.takeUnless { it.gone || it.locked }
 
         /** 앱이 모아 온 커밋이다. 간추려 쓰는 것이 맞으므로 빠진 숫자를 따지지 않고, 로그를 문서에 그대로 붙이지도 않는다. */
-        private val commits = task.wrong == null && commitRepo(memo.text) != null
+        private val commits = task.wrong == null && commitRepo(first.text) != null
 
         private val today: LocalDate = Instant.ofEpochMilli(now).atZone(zone).toLocalDate()
 
@@ -111,7 +126,7 @@ class Tidier(private val zone: ZoneId, private val ask: suspend (Prompt) -> Answ
             redirects = assembly?.change?.redirects.orEmpty().filterValues { it != null }.keys.toList(),
             skipped = assembly?.skipped.orEmpty(),
             undo = assembly?.change?.undo ?: Undo(emptyMap()),
-            prompt = PROMPT_VERSION, calls = progress.calls, tokens = progress.tokens,
+            looked = progress.looks > 0, prompt = PROMPT_VERSION, calls = progress.calls, tokens = progress.tokens,
         )
 
         /** 문장은 건드리지 않고 넣을 자리만 찾는다. */
@@ -151,7 +166,13 @@ class Tidier(private val zone: ZoneId, private val ask: suspend (Prompt) -> Answ
         }
 
         suspend fun rewrite(): Tidied {
-            if (progress.step == TidyStep.FIND) update(choose())
+            if (progress.step == TidyStep.FIND) update(choose().let { if (lookable()) it.copy(step = TidyStep.LOOK) else it })
+            if (progress.step == TidyStep.LOOK) {
+                look()
+                // 이미 정리한 커밋을 다시 보았는데 새로 안 것이 없으면 문서를 건드릴 까닭이 없다.
+                if (progress.notes.isEmpty() && wiki.documents.any { first.id in it.memoIds }) return Tidied(Change(), report(null))
+                update(progress.copy(step = TidyStep.WRITE))
+            }
             // 이어서 하는 사이에 문서가 바뀌었으면 쓴 것을 버리고 다시 쓴다.
             if (progress.written != null && stale(wiki, progress)) {
                 update(progress.copy(step = TidyStep.WRITE, written = null, rewritten = false))
@@ -190,6 +211,30 @@ class Tidier(private val zone: ZoneId, private val ask: suspend (Prompt) -> Answ
                 raw = send(Prompts.rewrite(prompt, raw.ifEmpty { lenient.encodeToString(Written.serializer(), written ?: Written()) }, problems))
                 written = parseAnswer(raw)
                 update(progress.copy(written = written, rewritten = true))
+            }
+        }
+
+        suspend fun lookable() = commits && isThin(first.text) && looker?.allowed(commitRepo(first.text)!!) == true
+
+        /** 커밋 기록을 먼저 읽히고, 모자라면 AI가 고른 코드를 가져다 보여 준다. 끊기면 고른 것부터 다시 가져온다. */
+        suspend fun look() {
+            val repo = commitRepo(first.text)!!
+            val shas = commitsIn(first.text)
+            val doc = progress.documents.firstOrNull()?.let(wiki::find)
+            val asked = HashSet<Want>()
+            while (progress.looks == 0 || progress.looks < MAX_LOOKS && progress.wants.isNotEmpty()) {
+                val shown = progress.wants.takeIf { it.isNotEmpty() }?.let { looker!!.look(repo, it) }
+                asked += progress.wants
+                val answer = parseAnswer<Looked>(send(Prompts.look(first.text, doc, progress.notes, shown, last = progress.looks == MAX_LOOKS - 1))) ?: Looked()
+                // 보여 준 적 없는 숫자나 커밋이 든 말은 근거로 삼지 않는다.
+                val seen = digits(first.text + "\n" + shown.orEmpty())
+                val notes = if (shown == null) emptyList() else answer.notes.mapNotNull { note ->
+                    val text = withoutSecrets(note.text).replace(Regex("""\s+"""), " ").trim().take(MAX_NOTE)
+                    val sha = note.commit.take(7).takeIf { it in shas }
+                    if (text.isEmpty() || (digits(text) - seen).any { n -> n.toDoubleOrNull()?.let { it > 10 } != false }) null else listOfNotNull(sha, text).joinToString(" ")
+                }
+                val wants = answer.requests.filter { it !in asked && (it.kind != "commit" || it.ref.take(7) in shas) }.distinct().take(MAX_WANTS)
+                update(progress.copy(looks = progress.looks + 1, wants = wants, notes = (progress.notes + notes).distinct().take(MAX_NOTES)))
             }
         }
 
@@ -299,7 +344,9 @@ class Tidier(private val zone: ZoneId, private val ask: suspend (Prompt) -> Answ
             if (assembly.edited.isEmpty() && assembly.skipped.isNotEmpty()) {
                 return Tidied(Change(), report(null).copy(skipped = assembly.skipped))
             }
-            return Tidied(assembly.change, report(assembly))
+            // 이미 정리했던 메모라도 코드에서 확인한 것은 남긴다.
+            val change = if (progress.notes.isEmpty() || assembly.edited.isEmpty()) assembly.change else assembly.change.copy(memos = listOf(memo.copy(waiting = false)))
+            return Tidied(change, report(assembly))
         }
 
         fun assemble(written: Written, shown: Set<Long>, whole: Imported? = null) = wiki.assemble(

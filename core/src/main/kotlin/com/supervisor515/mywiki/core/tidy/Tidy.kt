@@ -1,5 +1,6 @@
 package com.supervisor515.mywiki.core.tidy
 
+import com.supervisor515.mywiki.core.github.Want
 import com.supervisor515.mywiki.core.wiki.Change
 import com.supervisor515.mywiki.core.wiki.Revision
 import com.supervisor515.mywiki.core.wiki.Undo
@@ -46,7 +47,8 @@ data class TidyTask(
  */
 data class TidyOptions(val tone: Tone = Tone.MILD, val near: Boolean = true, val rules: List<String> = emptyList())
 
-enum class TidyStep { FIND, WRITE, REVIEW }
+/** [LOOK]은 커밋 기록만으로 모자라 코드를 더 보는 단계다. */
+enum class TidyStep { FIND, LOOK, WRITE, REVIEW }
 
 /** 여기까지 한 일. 중간에 끊기면 이어서 한다. */
 @Serializable
@@ -61,6 +63,10 @@ data class TidyProgress(
     /** [written]을 쓸 때 보여 준 문서의 판 */
     val base: Map<Long, Int> = emptyMap(),
     val rewritten: Boolean = false,
+    /** 코드를 볼지 물은 횟수, 다음에 보여 줄 것, 지금까지 알아낸 것 */
+    val looks: Int = 0,
+    val wants: List<Want> = emptyList(),
+    val notes: List<String> = emptyList(),
     val calls: Int = 0,
     val tokens: Int = 0,
 )
@@ -77,6 +83,8 @@ data class TidyReport(
     val problems: List<String> = emptyList(),
     /** 문서를 다시 짜면서 원래 글로 남겨 둔 단락과 까닭 */
     val kept: List<Kept> = emptyList(),
+    /** 커밋 기록을 정리하면서 코드까지 볼지 따져 보았다. */
+    val looked: Boolean = false,
     val undo: Undo = Undo(emptyMap()),
     val model: String = "",
     val prompt: Int = 0,

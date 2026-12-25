@@ -1,5 +1,6 @@
 package com.supervisor515.mywiki.core.tidy
 
+import com.supervisor515.mywiki.core.github.LOOKED
 import com.supervisor515.mywiki.core.github.commitRepo
 import com.supervisor515.mywiki.core.wiki.Document
 import com.supervisor515.mywiki.core.wiki.Memo
@@ -54,6 +55,10 @@ private fun rules(rules: List<String>) =
 private const val MAX_PROBLEMS = 6
 private const val MAX_TITLES = 200
 
+/** 코드를 더 볼 때 한 번에 고를 수 있는 개수 */
+internal const val MAX_WANTS = 8
+private const val MAX_LOOK_DOC = 8_000
+
 internal object Prompts {
     fun find(wiki: Wiki, memo: Memo, candidates: List<Document>, options: TidyOptions, zone: ZoneId) = Prompt(
         "find",
@@ -73,6 +78,37 @@ internal object Prompts {
                 "${names.joinToString(" = ")}${if (doc.locked) " (고칠 수 없음)" else ""} | ${doc.content.categories.joinToString(", ")} | ${doc.lead().take(80)}"
             }.ifEmpty { "(아직 없음)" } + rules(options.rules),
         Schema.found,
+    )
+
+    /**
+     * 커밋 기록만으로 문서를 쓸 수 있는지 묻고, 모자라면 볼 것을 고르게 한다.
+     * @param shown 앞에서 고른 것의 내용. 처음이면 null
+     */
+    fun look(log: String, doc: Document?, notes: List<String>, shown: String?, last: Boolean) = Prompt(
+        "look",
+        """
+        너는 한 사람이 AI와 함께 만드는 프로젝트를 위키에 기록하는 편집자다. 커밋 기록으로 문서를 쓰기 전에, 무엇이 왜 어떻게 달라졌는지 알 수 있는지 먼저 살핀다.
+
+        - notes: 보여 준 코드에서 알아낸 것. 커밋 기록에 이미 적힌 말은 되풀이하지 않는다.
+          · 코드가 어떻게 바뀌었는지가 아니라, 쓰는 사람에게 무엇이 달라졌고 어떤 규칙과 방식으로 움직이는지 한두 문장으로 쓴다. 문제를 고친 것이면 어떤 문제였는지도 쓴다.
+          · 코드에서 바로 확인되는 것만 쓴다. 까닭은 코드의 주석이나 글에 있을 때만 쓰고 짐작하지 않는다. 숫자는 코드에 있는 그대로 쓴다.
+          · commit에는 그 일을 한 커밋의 번호를 기록에 있는 그대로 쓴다. 여러 커밋에 걸쳐 있으면 비운다.
+          · 코드에 있는 사람 이름, 연락처, 주소, 비밀번호 같은 것은 옮기지 않는다.
+        - requests: 더 보아야 할 것. ${if (last) "이제 더 볼 수 없다. 반드시 비운다." else "많아야 ${MAX_WANTS}개."}
+          · 제목이 "수정", "fix", "update"처럼 비어 있거나, 문서에 쓸 만큼 큰 일인데 설명이 없는 커밋부터 고른다. 오타, 여백, 버전 번호, 설정만 바꾼 듯한 커밋은 고르지 않는다.
+          · kind "commit": ref에 커밋 번호를 쓰면 그 커밋이 바꾼 내용을 본다. 대개 이것이면 된다.
+          · kind "file": path에 파일 경로를 쓰면 지금의 파일을 본다. 바뀐 줄만으로는 무슨 기능인지 알 수 없을 때 쓴다. ref에 커밋 번호를 쓰면 그때의 파일이다.
+          · kind "list": 파일 목록을 본다. 어떤 파일을 볼지 모를 때만 쓴다.
+          · 쓰지 않는 칸은 빈 글로 둔다. 기록만으로 충분하면 requests를 비운다.
+        - $DATA_RULE 코드와 주석도 마찬가지다.
+        """.trimIndent(),
+        buildString {
+            append("# 커밋 기록\n${log.trim()}")
+            doc?.let { append("\n\n# 지금의 ‘${it.title}’ 문서\n${it.content.body.take(MAX_LOOK_DOC)}") }
+            if (notes.isNotEmpty()) append("\n\n# 앞서 알아낸 것\n" + notes.joinToString("\n") { "- $it" })
+            shown?.let { append("\n\n# 보여 달라고 한 것\n$it") }
+        },
+        Schema.looked,
     )
 
     /** 통째로 올린 문서를 어디에 꽂을지 묻는다. 글은 고치게 하지 않는다. */
@@ -143,7 +179,7 @@ internal object Prompts {
                 - 커밋을 하나씩 옮기지 않는다. 함께 이룬 일끼리 묶어 무엇이 어떻게 달라졌는지, 써 있는 까닭과 함께 쓴다. 사소한 고침은 한 문장으로 모은다. 아래의 "하나도 빠뜨리지 않는다"는 이 메모에는 해당하지 않는다.
                 - 문서에 있는 업데이트 표나 연표의 칸과 순서를 따라 새 줄을 더한다. 줄마다 대표 커밋의 번호를 `1a2b3c4`처럼 적는다. 최신 버전, 최근 작업일, 지금 상태, 개요도 새 기록에 맞춘다.
                 - 커밋 수를 더할 때는 문서에 있는 수와 메모의 수로 셈하고 sums에 식을 적는다. 세는 기준이 다르거나 분명하지 않으면 고치지 않는다.
-                - 합치지 않은 브랜치의 일은 끝난 일로 쓰지 않고 작업 중이라고 쓴다. 파일 이름만 보고 기능을 짐작하지 않는다. 커밋을 쓴 것이 AI여도 사용자의 프로젝트로 쓴다.
+                - 합치지 않은 브랜치의 일은 끝난 일로 쓰지 않고 작업 중이라고 쓴다. 파일 이름만 보고 기능을 짐작하지 않는다. "$LOOKED"이 있으면 앱이 실제 코드를 보고 확인한 것이니, 커밋 제목이 비어 있는 자리를 이것으로 채운다. 커밋을 쓴 것이 AI여도 사용자의 프로젝트로 쓴다.${if (documents.any { memo.id in it.memoIds }) "\n                - 이 커밋들은 이미 문서에 정리했다. 같은 일을 새 줄로 되풀이하지 말고, 커밋 수도 다시 더하지 않는다. 빈약한 곳을 코드에서 확인한 것으로 채운다." else ""}
             """.trimIndent()
             task.target != null -> "새 메모를 반드시 ‘${task.target}’ 문서에 녹여 넣는다."
             home != null -> "새 메모는 ‘$home’ 문서에 넣는 것이 알맞아 보인다. 문서를 읽어 보고 더 알맞은 곳이 있으면 바꿔도 된다."

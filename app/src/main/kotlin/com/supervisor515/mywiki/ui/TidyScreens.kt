@@ -54,6 +54,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.supervisor515.mywiki.R
 import com.supervisor515.mywiki.TidyPrefs
 import com.supervisor515.mywiki.core.tidy.TidyMode
+import com.supervisor515.mywiki.core.tidy.TidyStep
 import com.supervisor515.mywiki.core.tidy.Tone
 import com.supervisor515.mywiki.core.tidy.withoutJokes
 import com.supervisor515.mywiki.core.wiki.Block
@@ -74,7 +75,7 @@ import com.supervisor515.mywiki.data.TidyJob
 import com.supervisor515.mywiki.tidy.Hold
 import com.supervisor515.mywiki.tidy.TidyStatus
 
-internal val STEPS = listOf("알맞은 문서를 찾는 중", "문서를 쓰는 중", "메모와 다른 내용이 없는지 확인하는 중")
+internal val STEPS = listOf("알맞은 문서를 찾는 중", "커밋 글로 모자란 코드를 더 보는 중", "문서를 쓰는 중", "메모와 다른 내용이 없는지 확인하는 중")
 
 val MODES = listOf(
     Triple(TidyMode.AUTO, "알아서", "글과 표로 엮어서 문서를 고쳐요"),
@@ -102,6 +103,7 @@ fun TidyJob.headline(wiki: Wiki): String {
         first == null && task.research -> "조사했지만 문서는 고치지 않았어요"
         task.research && !report.undone -> if (first?.fresh == true) "조사해서 ‘$title’ 문서를 만들었어요" else "조사한 내용으로 ‘$title’ 문서를 채웠어요"
         report.undone -> "되돌렸어요"
+        first == null && repo != null && report.looked && report.problems.isEmpty() -> "$repo 코드를 봤지만 더 채울 것이 없었어요"
         first == null && repo != null -> "$repo 커밋을 정리하지 못했어요"
         repo != null -> if (first?.fresh == true) "$repo 커밋으로 ‘$title’ 문서를 만들었어요" else "$repo 커밋을 ‘$title’ 문서에 정리했어요"
         first == null && task.wrong != null -> "다른 문서에는 고칠 곳이 없었어요"
@@ -190,7 +192,7 @@ fun SavedScreen(memoId: Long) {
                 }
                 TidyJob.State.QUEUED -> if (status.memoId == memoId) {
                     Title(if (job.task.research) "‘${job.task.target}’ 문서를 조사하고 있어요" else "메모를 정리하고 있어요")
-                    Steps(status.step.ordinal, job.task.research)
+                    Steps(status.step.ordinal, job.task.research, commitRepo(memo.text) != null)
                 } else {
                     Title("메모를 저장했어요")
                     Lead(status.hold.reason())
@@ -226,8 +228,9 @@ private fun Lead(text: String) =
     Text(text, Modifier.screenPadding().padding(top = Space.x2), style = type.row, color = colors.ink2)
 
 @Composable
-private fun Steps(now: Int, research: Boolean) = Column(Modifier.screenPadding().padding(top = Space.x3)) {
+private fun Steps(now: Int, research: Boolean, commits: Boolean) = Column(Modifier.screenPadding().padding(top = Space.x3)) {
     STEPS.forEachIndexed { i, step ->
+        if (i == TidyStep.LOOK.ordinal && !commits) return@forEachIndexed
         Row(
             Modifier.heightIn(min = 34.dp).semantics(mergeDescendants = true) { stateDescription = if (i < now) "끝남" else if (i == now) "하는 중" else "기다림" },
             horizontalArrangement = Arrangement.spacedBy(Space.x2), verticalAlignment = Alignment.CenterVertically,

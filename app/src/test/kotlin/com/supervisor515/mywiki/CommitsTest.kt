@@ -18,7 +18,10 @@ import com.supervisor515.mywiki.core.FakeGitHub
 import com.supervisor515.mywiki.core.SampleWiki
 import com.supervisor515.mywiki.core.github.GitHub
 import com.supervisor515.mywiki.core.github.GitHubProblem
+import com.supervisor515.mywiki.core.github.Want
 import com.supervisor515.mywiki.core.github.commitRepo
+import com.supervisor515.mywiki.core.tidy.Looked
+import com.supervisor515.mywiki.core.tidy.Prompt
 import com.supervisor515.mywiki.core.tidy.Review
 import com.supervisor515.mywiki.core.tidy.Written
 import com.supervisor515.mywiki.core.tidy.WrittenDocument
@@ -38,6 +41,7 @@ import com.supervisor515.mywiki.ui.MainScreen
 import com.supervisor515.mywiki.ui.Navigator
 import com.supervisor515.mywiki.ui.Route
 import com.supervisor515.mywiki.ui.WikiTheme
+import com.supervisor515.mywiki.ui.headline
 import java.io.File
 import java.time.LocalDate
 import java.time.ZonedDateTime
@@ -86,9 +90,11 @@ class CommitsTest {
     private val ai = FakeAssistant { prompt ->
         val memo = Regex("""# 새 메모\n\[\^(\d+)]""").find(prompt.input)?.groupValues?.get(1)
         if (prompt.name == "review") Review()
+        else if (prompt.name == "look") looked(prompt)
         else Written(listOf(WrittenDocument("근무표 만들기", "커밋 정리", sections = listOf(WrittenSection(null, null, 2, "새 작업 $memo", "두 명씩 뽑게 바꿨다.[^$memo]")))))
     }
-    private val tidying by lazy { Tidying(store, ai, scope, clock = { now }) }
+    private var looked: (Prompt) -> Any = { Looked() }
+    private val tidying by lazy { Tidying(store, ai, scope, looker = { commits }, clock = { now }) }
     private val model by lazy { WikiModel(store, Photos(File(context.filesDir, "photos")), tidying, scope) }
     private val secret = File(context.filesDir, "github.bin")
     private val scheduled = ArrayList<Boolean>()
@@ -192,6 +198,35 @@ class CommitsTest {
         assertEquals(2, logs().size)
     }
 
+    @Test fun `커밋 글이 비면 코드를 가져다 보고, 전에 정리한 것도 다시 채운다`() {
+        server.repos[0].commit("a5aaaaa", "2026-12-22T03:00:00Z", "fix", files = mapOf("rule.js" to "const pair = 45", ".env" to "TOP=hidden"))
+        looked = { prompt ->
+            if ("보여 달라고 한 것" !in prompt.input) Looked(requests = listOf(Want("commit", "a5aaaaa"))).takeIf { "a5aaaaa" in prompt.input } ?: Looked()
+            else Looked(listOf(Looked.Note("a5aaaaa", "한 번에 45명을 뽑는다."))).also { assertTrue(prompt.input, "const pair = 45" in prompt.input && "hidden" !in prompt.input) }
+        }
+        connect()
+        commits.setOff("tester/secret-diary", true)
+        commits.setCode(false)
+        commits.start(LocalDate.parse("2026-12-13"))
+        idle { commits.state.value.checkedAt != null }
+        tidied()
+        assertFalse("끄면 코드를 보지 않는다", "look" in ai.asked || server.asked.any { "commits/a5aaaaa" in it })
+        launchApp()
+        assertFalse(commits.state.value.code)
+        commits.setCode(true)
+
+        val id = logs().single().id
+        model.deepen(listOf(id))
+        idle { "45명" in logs().single().text }
+        tidied()
+        val job = store.jobs.value.getValue(id)
+        assertTrue(job.report!!.looked)
+        assertEquals("근무표 만들기", job.task.target)
+        assertTrue(server.asked.any { it.endsWith("commits/a5aaaaa") })
+        assertTrue("커밋을" in job.headline(store.wiki.value!!))
+        assertTrue("더 채울 것이 없었어요" in job.copy(report = job.report.copy(items = emptyList())).headline(store.wiki.value!!))
+    }
+
     @Test fun `토큰이 틀리거나 기한이 지나면 알리고, 새것으로 바꾸면 이어진다`() {
         commits.connect("비밀번호 같은 것")
         idle { commits.state.value.problem?.code == "format" }
@@ -251,6 +286,7 @@ class CommitsTest {
         shot("commits_token")
         click("연결")
         idle { commits.state.value.login != null }
+        commits.setCode(false)
         compose.waitUntil(5_000) { compose.waitForIdle(); compose.onAllNodesWithText("언제부터 가져올까요?").fetchSemanticsNodes().isNotEmpty() }
         shot("commits_start")
         ai.gate = CompletableDeferred()
@@ -263,6 +299,8 @@ class CommitsTest {
         tidied()
         compose.waitUntil(5_000) { compose.waitForIdle(); compose.onAllNodesWithText("가져온 커밋을 모두", substring = true).fetchSemanticsNodes().isNotEmpty() }
         model.message.value = null
+        commits.setCode(true)
+        compose.waitUntil(5_000) { compose.waitForIdle(); compose.onAllNodesWithText("더 채우기", substring = true).fetchSemanticsNodes().isNotEmpty() }
         shot("commits")
         nav.open(Route.Saved(logs().minBy { it.id }.id))
         compose.waitUntil(5_000) { compose.waitForIdle(); compose.onAllNodesWithText("커밋 정리", substring = true).fetchSemanticsNodes().isNotEmpty() }

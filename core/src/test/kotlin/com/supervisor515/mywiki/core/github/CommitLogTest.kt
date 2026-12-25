@@ -99,6 +99,32 @@ class CommitLogTest {
         assertTrue("${done.text!!.length}", done.text.length < 30_000)
     }
 
+    @Test fun `고른 커밋과 파일만 보여 주고 비밀은 가린다`() {
+        val repo = server.repo("app")
+        repo.commit("a1aaaaa", "2026-12-14T03:00:00Z", "fix", files = mapOf(
+            "rule.js" to "const pair = 2 // 두 명씩\nconst apiKey = \"abcd1234efgh\"\nconst mail = 'me@example.com'",
+            ".env" to "KEY=verysecret", "people.json" to "[\"홍길동\"]", "src/a b.js" to "hello 010-1234-5678",
+        ))
+        val text = runBlocking {
+            hub().look("tester/app", listOf(Want("commit", "a1aaaaa"), Want("file", path = "src/a b.js"), Want("file", path = "config/secrets.yml"), Want("file", path = "../../other/contents/x"), Want("list"), Want("commit", "b2bbbbb"), Want("commit", "../x")))
+        }
+        assertTrue(text, "두 명씩" in text && "src/a b.js" in text && "(없음)" in text && "커밋 번호가 아님" in text)
+        for (hidden in listOf("abcd1234efgh", "me@example.com", "verysecret", "홍길동", "010-1234")) assertFalse(hidden, hidden in text)
+        assertTrue("다른 리포로 벗어나지 않는다", server.asked.all { it.startsWith("repos/tester/app/") })
+        assertFalse(server.asked.any { "secrets" in it })
+        assertFalse("ghp_" + "a1".repeat(10) in withoutSecrets("x ghp_" + "a1".repeat(10)))
+    }
+
+    @Test fun `설명이 없는 커밋이 있는지 안다`() {
+        duty()
+        assertFalse(isThin(collect().text!!))
+        server.repos[0].commit("bbbbbbb1", "2026-12-22T03:00:00Z", "fix")
+        val text = collect().text!!
+        assertTrue(isThin(text))
+        assertEquals(setOf("aaaaaaa", "bbbbbbb"), commitsIn(text))
+        assertFalse(isThin("$text\n\n$LOOKED\n- 봄"))
+    }
+
     @Test fun `문제마다 까닭을 가른다`() {
         duty()
         fun kind(block: suspend () -> Unit) = assertThrows(GitHubProblem::class.java) { runBlocking { block() } }.kind

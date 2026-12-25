@@ -4,6 +4,7 @@ import android.database.SQLException
 import com.supervisor515.mywiki.Problem
 import com.supervisor515.mywiki.ProblemKind
 import com.supervisor515.mywiki.core.ai.Answer
+import com.supervisor515.mywiki.core.github.Looker
 import com.supervisor515.mywiki.core.tidy.Prompt
 import com.supervisor515.mywiki.core.tidy.Tidied
 import com.supervisor515.mywiki.core.tidy.Tidier
@@ -66,6 +67,7 @@ private const val MAX_TRIES = 3
  * @param options 정리를 시작할 때마다 다시 읽는다.
  * @param online 인터넷이 되는지
  * @param schedule 앱이 꺼져 있어도 이 시간 뒤에 [run]을 다시 불러 달라고 맡긴다. null이면 맡긴 것을 거둔다.
+ * @param looker 커밋 기록을 정리할 때 코드를 보는 길
  */
 class Tidying(
     private val store: WikiStore,
@@ -74,6 +76,7 @@ class Tidying(
     private val options: () -> TidyOptions = { TidyOptions() },
     private val online: () -> Boolean = { true },
     private val schedule: (Duration?) -> Unit = {},
+    private val looker: () -> Looker? = { null },
     private val clock: () -> Long = System::currentTimeMillis,
     private val zone: ZoneId = ZoneId.systemDefault(),
 ) {
@@ -188,7 +191,7 @@ class Tidying(
         val model = assistant.model()
         statusState.value = TidyStatus(id, job.progress.step)
         val done: Tidied = withContext(Dispatchers.Default) {
-            Tidier(zone) { assistant.ask(model, it) }.run(wiki, job.task, options().copy(rules = store.rules()), clock(), job.progress) { progress ->
+            Tidier(zone, looker()) { assistant.ask(model, it) }.run(wiki, job.task, options().copy(rules = store.rules()), clock(), job.progress) { progress ->
                 store.updateJob(id) { it.copy(progress = progress) }
                 statusState.value = TidyStatus(id, progress.step)
             }

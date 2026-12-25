@@ -3,6 +3,7 @@ package com.supervisor515.mywiki
 import com.supervisor515.mywiki.core.ai.Answer
 import com.supervisor515.mywiki.core.ai.Usage
 import com.supervisor515.mywiki.core.tidy.Found
+import com.supervisor515.mywiki.core.tidy.Looked
 import com.supervisor515.mywiki.core.tidy.Prompt
 import com.supervisor515.mywiki.core.tidy.Review
 import com.supervisor515.mywiki.core.tidy.Shelved
@@ -37,6 +38,7 @@ class FakeAssistant(
             is Shelved -> Json.encodeToString(Shelved.serializer(), answer)
             is Written -> Json.encodeToString(Written.serializer(), answer)
             is Review -> Json.encodeToString(Review.serializer(), answer)
+            is Looked -> Json.encodeToString(Looked.serializer(), answer)
             is Found -> Json.encodeToString(Found.serializer(), answer)
             is Shortened -> Json.encodeToString(Shortened.serializer(), answer)
             else -> answer.toString()

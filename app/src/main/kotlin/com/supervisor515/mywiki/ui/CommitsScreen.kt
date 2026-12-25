@@ -21,6 +21,7 @@ import androidx.compose.ui.Modifier
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.supervisor515.mywiki.core.github.GitHubProblem
 import com.supervisor515.mywiki.core.github.commitRepo
+import com.supervisor515.mywiki.core.github.isThin
 import com.supervisor515.mywiki.core.wiki.Wiki
 import com.supervisor515.mywiki.data.TidyJob
 import com.supervisor515.mywiki.github.CommitState
@@ -43,6 +44,7 @@ private fun TidyJob.outcome(wiki: Wiki): String {
         state == TidyJob.State.QUEUED -> "차례를 기다려요"
         state == TidyJob.State.FAILED -> "정리하지 못했어요. 누르면 다시 할 수 있어요"
         report?.undone == true -> "되돌렸어요"
+        item == null && report?.looked == true && report.problems.isEmpty() -> "코드까지 봤지만 더 채울 것이 없었어요"
         item == null -> "문서는 고치지 않았어요. 누르면 까닭을 봐요"
         item.fresh -> "‘$title’ 문서를 만들었어요"
         else -> "‘$title’ 문서에 정리했어요"
@@ -66,6 +68,10 @@ fun CommitsScreen(commits: Commits, openUrl: (String) -> Unit) {
         .partition { it.state == TidyJob.State.QUEUED }
     val queued = waiting.size
     val rows = waiting.sortedWith(compareBy({ it.task.memoId != status.memoId }, { it.task.memoId })) + finished.sortedByDescending { it.task.memoId }.take(MAX_FINISHED)
+    val shallow = finished.filter { job ->
+        val log = ui.wiki.memoById.getValue(job.task.memoId).text
+        job.state == TidyJob.State.DONE && job.report?.looked == false && !job.report.undone && isThin(log) && state.code && commitRepo(log) !in state.off
+    }
     var leaving by rememberSaveable { mutableStateOf(false) }
     LaunchedEffect(state.login) { if (state.login != null && state.repos == null) commits.loadRepos() }
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = Space.x6)) {
@@ -114,6 +120,10 @@ fun CommitsScreen(commits: Commits, openUrl: (String) -> Unit) {
                     else -> WikiButton("정리 다시 시도", Modifier.screenPadding().padding(bottom = Space.x2).fillMaxWidth(), onClick = ui.model::retryTidying)
                 }
             }
+            if (queued == 0 && shallow.isNotEmpty()) item {
+                WikiButton("${shallow.size}개는 코드까지 보고 더 채우기", Modifier.screenPadding().fillMaxWidth()) { ui.model.deepen(shallow.map { it.task.memoId }) }
+                Quiet("커밋 글만 보고 정리했던 것이에요. 제목뿐인 커밋의 내용을 GitHub에서 찾아 문서를 채워요. 리포마다 ChatGPT를 보통 네 번, 많으면 일곱 번 써요.")
+            }
             items(rows, key = { "job ${it.task.memoId}" }) { job ->
                 ListRow(
                     commitRepo(ui.wiki.memoById.getValue(job.task.memoId).text)!!.substringAfter('/'),
@@ -125,7 +135,10 @@ fun CommitsScreen(commits: Commits, openUrl: (String) -> Unit) {
             item {
                 Band()
                 SectionCap("리포")
-                Quiet(if (state.repos == null) "리포를 읽고 있어요." else "켜 둔 리포의 커밋 내용과 README에서 바뀐 글을 OpenAI로 보내요. 코드는 보내지 않아요.")
+                Quiet(if (state.repos == null) "리포를 읽고 있어요." else "켜 둔 리포의 커밋 내용과 README에서 바뀐 글을 OpenAI로 보내요.")
+                if (state.repos != null) SwitchRow(
+                    "내용이 비면 코드도 보기", "커밋 글로 모자랄 때만 AI가 고른 커밋과 파일의 코드를 함께 보내요. 비밀이 들었을 만한 파일과 자료 파일은 빼요.", state.code, commits::setCode,
+                )
             }
             items(state.repos.orEmpty(), key = { it.name }) { repo ->
                 SwitchRow(repo.name.substringAfter('/'), if (repo.private) "비공개" else null, repo.name !in state.off) { commits.setOff(repo.name, !it) }

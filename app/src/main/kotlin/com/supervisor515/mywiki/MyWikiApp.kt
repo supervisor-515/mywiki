@@ -80,6 +80,7 @@ class AppContainer(app: Application) {
         options = { prefs.tidy.value.let { TidyOptions(it.tone, it.near) } },
         online = { online.now },
         schedule = { TidyWorker.schedule(app, it) },
+        looker = { commits },
     )
     val model = WikiModel(store, photos, tidying, scope, defaultMode = { prefs.tidy.value.mode })
 
