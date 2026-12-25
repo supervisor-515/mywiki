@@ -35,7 +35,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
@@ -48,12 +47,16 @@ import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.supervisor515.mywiki.R
+import com.supervisor515.mywiki.core.wiki.Block
 import com.supervisor515.mywiki.core.wiki.DiffKind
 import com.supervisor515.mywiki.core.wiki.Document
 import com.supervisor515.mywiki.core.wiki.Section
 import com.supervisor515.mywiki.core.wiki.diff
 import com.supervisor515.mywiki.core.wiki.folded
-import com.supervisor515.mywiki.core.wiki.photoIn
+import com.supervisor515.mywiki.core.wiki.LineKind
+import com.supervisor515.mywiki.core.wiki.kinds
+import com.supervisor515.mywiki.core.wiki.parseBlocks
+import com.supervisor515.mywiki.core.wiki.parseInline
 import com.supervisor515.mywiki.core.wiki.plain
 import com.supervisor515.mywiki.core.wiki.units
 
@@ -62,7 +65,7 @@ private sealed interface DocItem {
     data object Head : DocItem
     data object Contents : DocItem
     data class Heading(val index: Int) : DocItem
-    data class Line(val text: String) : DocItem
+    data class Body(val block: Block) : DocItem
     data object Foot : DocItem
 }
 
@@ -97,14 +100,15 @@ private fun Reader(doc: Document, marked: Set<String>, old: Boolean) {
     val ui = ui
     val nav = ui.nav
     var folded by rememberSaveable(saver = FoldSaver) { mutableStateOf(emptySet<String>()) }
-    val items = remember(doc, folded) { doc.items(folded) }
+    val blocks = remember(doc) { doc.sections.map { parseBlocks(it.lines) } }
+    val items = remember(doc, folded) { doc.items(blocks, folded) }
     val list = rememberLazyListState()
 
     LaunchedEffect(nav.jumpTo) {
         val target = nav.jumpTo ?: return@LaunchedEffect
         // 접혀 있으면 펼친 뒤에야 자리를 알 수 있다.
         folded = emptySet()
-        list.animateScrollToItem(doc.items(emptySet()).indexOf(DocItem.Heading(target)).coerceAtLeast(0))
+        list.animateScrollToItem(doc.items(blocks, emptySet()).indexOf(DocItem.Heading(target)).coerceAtLeast(0))
         nav.jumpTo = null
     }
 
@@ -133,7 +137,7 @@ private fun Reader(doc: Document, marked: Set<String>, old: Boolean) {
                         onFold = { doc.foldKey(item.index).let { folded = if (it in folded) folded - it else folded + it } },
                         onEdit = if (old) null else ({ nav.open(Sheet.Section(doc.id, item.index)) }),
                     )
-                    is DocItem.Line -> BodyLine(item.text, doc, marked)
+                    is DocItem.Body -> BlockView(item.block, doc, Modifier.screenPadding(), marked)
                     DocItem.Foot -> DocFoot(doc, old)
                 }
             }
@@ -157,15 +161,16 @@ private val FoldSaver = Saver<MutableState<Set<String>>, ArrayList<String>>(
 
 private fun Document.foldKey(section: Int) = sections[section].let { it.number + it.title }
 
-private fun Document.items(folded: Set<String>): List<DocItem> = buildList {
+private fun Document.items(blocks: List<List<Block>>, folded: Set<String>): List<DocItem> = buildList {
     add(DocItem.Head)
     if (sections.count { it.level > 0 } > 2) add(DocItem.Contents)
-    var hidden = false
+    // 접힌 단락보다 깊은 단락은 함께 숨는다.
+    var shut = Int.MAX_VALUE
     sections.forEachIndexed { i, section ->
-        val shut = section.level > 0 && foldKey(i) in folded
-        if (section.level != 3) hidden = shut else if (hidden) return@forEachIndexed
+        if (section.level > shut) return@forEachIndexed
+        shut = if (section.level > 0 && foldKey(i) in folded) section.level else Int.MAX_VALUE
         if (section.level > 0) add(DocItem.Heading(i))
-        if (!shut) section.lines.filter { it.isNotBlank() }.forEach { add(DocItem.Line(it)) }
+        if (shut == Int.MAX_VALUE) blocks[i].forEach { add(DocItem.Body(it)) }
     }
     add(DocItem.Foot)
 }
@@ -192,7 +197,7 @@ private fun DocHead(doc: Document, marked: Set<String>, old: Boolean) {
             }
         }
         val notices = listOfNotNull(
-            doc.parentId?.let(wiki.byId::get)?.takeUnless { it.gone }?.let { "상위 문서: [[${it.title}]]" },
+            doc.parentId?.let(wiki.byId::get)?.takeUnless { it.gone || ui.saysParent(doc, it) }?.let { "상위 문서: [[${it.title}]]" },
             wiki.aliasesOf(doc).takeIf { it.isNotEmpty() }?.let { names -> names.joinToString(", ") { "‘$it’" } + " 문서는 이 문서로 넘어옵니다." },
         )
         if (notices.isNotEmpty()) {
@@ -217,7 +222,7 @@ private fun InfoBox(doc: Document, marked: Set<String>) {
                 Text(name, Modifier.width(93.dp), style = type.chip, color = colors.ink2)
                 val changed = "$name: ${plain(value)}" in marked
                 WikiText(
-                    value, style = type.chip, refs = doc.memoIds,
+                    value, style = type.chip, doc = doc,
                     modifier = if (changed) Modifier.background(colors.mark).semantics { stateDescription = "바뀜" } else Modifier,
                 )
             }
@@ -232,8 +237,10 @@ private fun ContentsBox(doc: Document) {
         Modifier.screenPadding().padding(top = Space.x4).fillMaxWidth().border(1.dp, colors.line, Corner).padding(vertical = 10.dp),
     ) {
         Text("목차", Modifier.padding(horizontal = 14.dp), style = type.chip.copy(fontWeight = FontWeight.Bold), color = colors.ink)
+        // 아주 긴 문서는 큰 단락만 보여 주고, 나머지는 아래의 목차 버튼에서 본다.
+        val deepest = if (doc.sections.size > 24) 2 else 3
         doc.sections.forEachIndexed { i, section ->
-            if (section.level > 0) SectionLink(section, Modifier.padding(horizontal = 14.dp), 36.dp) { nav.jumpTo = i }
+            if (section.level in 1..deepest) SectionLink(section, Modifier.padding(horizontal = 14.dp), 36.dp) { nav.jumpTo = i }
         }
     }
 }
@@ -242,7 +249,7 @@ private fun ContentsBox(doc: Document) {
 fun SectionLink(section: Section, modifier: Modifier, height: Dp, onClick: () -> Unit) {
     Row(
         Modifier.fillMaxWidth().clickable(role = Role.Button, onClick = onClick).heightIn(min = height)
-            .then(modifier).padding(start = if (section.level == 3) 18.dp else 0.dp),
+            .then(modifier).padding(start = 18.dp * (section.level - 2).coerceAtLeast(0)),
         horizontalArrangement = Arrangement.spacedBy(5.dp), verticalAlignment = Alignment.CenterVertically,
     ) {
         Text(section.number, style = type.chip, color = colors.accent)
@@ -264,7 +271,7 @@ private fun SectionHeading(section: Section, folded: Boolean, onFold: () -> Unit
                     .clickable(onClickLabel = if (folded) "펼치기" else "접기", onClick = onFold)
                     .semantics { heading(); stateDescription = if (folded) "접힘" else "펼쳐짐" }
                     .heightIn(min = Space.touch).wrapContentHeight().padding(vertical = Space.x2),
-                style = if (large) type.section else type.subsection, color = if (folded) colors.ink3 else colors.ink,
+                style = if (large) type.section else if (section.level == 3) type.subsection else type.item, color = if (folded) colors.ink3 else colors.ink,
             )
             if (onEdit != null) TextAction(
                 "편집", Modifier.semantics { contentDescription = "${section.title} 편집" },
@@ -275,18 +282,11 @@ private fun SectionHeading(section: Section, folded: Boolean, onFold: () -> Unit
     }
 }
 
-@Composable
-private fun BodyLine(text: String, doc: Document, marked: Set<String>) {
-    val photo = photoIn(text)
-    when {
-        photo != null -> Photo(photo, Modifier.screenPadding().padding(vertical = Space.x2))
-        text.startsWith("- ") -> Row(Modifier.screenPadding().padding(vertical = 2.dp)) {
-            Text("•", Modifier.width(18.dp).clearAndSetSemantics {}, style = type.body, color = colors.ink3)
-            // 비교할 때의 문장에는 목록 기호가 붙어 있다.
-            val own = remember(marked) { marked.mapTo(HashSet()) { it.removePrefix("- ") } }
-            WikiText(text.removePrefix("- "), refs = doc.memoIds, marked = own)
-        }
-        else -> WikiText(text, Modifier.screenPadding().padding(vertical = Space.x1), refs = doc.memoIds, marked = marked)
+/** 본문 첫머리의 안내문이 이미 상위 문서를 말하고 있는지 */
+private fun WikiUi.saysParent(doc: Document, parent: Document): Boolean {
+    val lines = doc.sections.first().lines
+    return lines.zip(lines.kinds()).any { (line, kind) ->
+        kind == LineKind.QUOTE && "상위 문서" in line && parseInline(line).any { span -> span.link?.let(wiki::find)?.id == parent.id }
     }
 }
 
@@ -295,7 +295,7 @@ private fun DocFoot(doc: Document, old: Boolean) {
     val ui = ui
     val wiki = ui.wiki
     Column {
-        if (doc.memoIds.isNotEmpty()) Column(Modifier.screenPadding().padding(top = 26.dp)) {
+        if (doc.memoIds.isNotEmpty() || doc.notes.isNotEmpty()) Column(Modifier.screenPadding().padding(top = 26.dp)) {
             Line()
             Text("각주", Modifier.padding(top = Space.x3).semantics { heading() }, style = type.support.copy(fontWeight = FontWeight.Bold), color = colors.ink)
             doc.memoIds.forEachIndexed { i, id ->
@@ -306,6 +306,12 @@ private fun DocFoot(doc: Document, old: Boolean) {
                 ) {
                     Text("[${i + 1}]", style = type.meta, color = colors.accent)
                     Text("내 메모, ${ui.dates.day(memo.at)}", style = type.support, color = colors.ink2)
+                }
+            }
+            doc.notes.values.forEachIndexed { i, note ->
+                Row(Modifier.padding(vertical = 6.dp), horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                    Text("[${doc.memoIds.size + i + 1}]", style = type.meta, color = colors.accent)
+                    WikiText(note, style = type.support, color = colors.ink2)
                 }
             }
         }
@@ -348,7 +354,10 @@ fun NoDocScreen(title: String) {
             items(mentions, key = { it.id }) { ListRow(it.title, kind = RowKind.LINK) { ui.open(it) } }
             wiki.findAny(title)?.let { old -> item { ListRow("지난 역사 보기") { ui.nav.open(Route.History(old.id)) } } }
         }
-        Foot { WikiButton("이 제목으로 쓰기", Modifier.fillMaxWidth(), primary = true) { ui.write(title) } }
+        Foot {
+            if (ui.model.tidying.connected) WikiButton("웹에서 조사하기", Modifier.weight(1f)) { ui.nav.open(Sheet.Research(title)) }
+            WikiButton("이 제목으로 쓰기", Modifier.weight(1f), primary = true) { ui.write(title) }
+        }
     }
 }
 

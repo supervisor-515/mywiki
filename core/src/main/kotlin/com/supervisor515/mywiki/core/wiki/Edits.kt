@@ -38,7 +38,7 @@ const val APPENDED = "새로 보탠 내용"
 
 /** 링크 문법과 부딪히는 글자를 뺀 제목 */
 fun cleanTitle(raw: String): String =
-    raw.replace(Regex("""[\[\]|#~^]"""), "").replace(Regex("""\s+"""), " ").trim().take(MAX_TITLE).trim()
+    raw.replace(Regex("""[\[\]|#^]|~~+"""), "").replace(Regex("""\s+"""), " ").trim().take(MAX_TITLE).trim()
 
 fun Wiki.newMemo(text: String, photos: List<String>, now: Long): Memo {
     if (text.length > MAX_TEXT) throw EditRefused(EditRefused.Reason.TOO_LONG)
@@ -51,10 +51,15 @@ fun Wiki.saveMemo(text: String, photos: List<String>, now: Long) = Change(memos 
 fun Wiki.place(memo: Memo, title: String, now: Long, by: Editor = Editor.ME): Change {
     val name = cleanTitle(title)
     if (name.isEmpty()) throw EditRefused(EditRefused.Reason.TITLE_EMPTY)
-    val lines = memo.text.split('\n').filter { it.isNotBlank() }.map { asWritten(it) + "[^${memo.id}]" } +
-        memo.photos.map { "![사진](photo:$it)" }
+    val photos = memo.photos.map { "![사진](photo:$it)" }
     val doc = find(name)
-    val change = if (doc == null) {
+    val whole = if (isDocument(memo.text)) readDocument(memo.text, memo.id) else null
+    val lines = memo.text.split('\n').filter { it.isNotBlank() }.map { asWritten(it) + "[^${memo.id}]" } + photos
+    val change = if (whole != null) {
+        val content = merged(doc, whole, memo.photos)
+        val made = if (doc == null) create(name, by, "문서를 새로 만듦", content, now) else revise(doc, by, "올린 글을 옮김", content, now)
+        made + (this + made).connect(made.documents.single(), whole.parent, listOfNotNull(whole.alias))
+    } else if (doc == null) {
         create(name, by, "문서를 새로 만듦", Content(body = "## 개요\n" + lines.joinToString("\n")), now)
     } else {
         val body = lines.fold(doc.content.body) { body, line ->
@@ -67,6 +72,53 @@ fun Wiki.place(memo: Memo, title: String, now: Long, by: Editor = Editor.ME): Ch
         undo = change.undo?.copy(waiting = mapOf(memo.id to true)),
     )
 }
+
+/** 올린 글로만 만든 문서면 새로 올린 글로 바꾸고, 다른 내용이 있는 문서면 뒤에 붙인다. */
+internal fun Wiki.merged(doc: Document?, whole: Imported, photos: List<String>): Content {
+    val replace = doc == null || doc.memoIds.isNotEmpty() && doc.memoIds.all { id -> memoById[id]?.let { isDocument(it.text) } == true }
+    val body = listOfNotNull(doc?.content?.body.takeUnless { replace }, whole.body) + photos.map { "![사진](photo:$it)" }
+    return Content(
+        categories = doc?.content?.categories.orEmpty(),
+        info = if (replace) whole.info else doc.content.info.ifEmpty { whole.info },
+        body = body.joinToString("\n"),
+    )
+}
+
+/** 상위 문서와 다른 이름을 잇는다. 이미 쓰는 이름이나 돌고 도는 상위 문서는 받아들이지 않는다. */
+internal fun Wiki.connect(doc: Document, parent: String?, aliases: List<String>): Change {
+    val above = parent?.let { find(cleanTitle(it)) }?.takeIf { doc.parentId == null && !isAbove(doc.id, it) }
+    val names = aliases.map(::cleanTitle).filter { it.isNotEmpty() && it != doc.title }.distinct()
+        .filter { name -> name !in redirects && byId.values.none { it.title == name } }
+    return Change(
+        documents = listOfNotNull(above?.let { doc.copy(parentId = it.id) }),
+        redirects = names.associateWith { doc.id },
+        undo = Undo(emptyMap(), redirects = names.associateWith { null }),
+    )
+}
+
+/** [id] 문서가 [doc]이거나 그 위에 있는지 */
+private fun Wiki.isAbove(id: Long, doc: Document): Boolean {
+    val seen = HashSet<Long>()
+    var current: Document? = doc
+    while (current != null && seen.add(current.id)) {
+        if (current.id == id) return true
+        current = current.parentId?.let(byId::get)
+    }
+    return false
+}
+
+internal operator fun Change.plus(next: Change) = Change(
+    documents = (documents.associateBy { it.id } + next.documents.associateBy { it.id }).values.toList(),
+    revisions = revisions + next.revisions,
+    memos = memos + next.memos,
+    redirects = redirects + next.redirects,
+    categories = categories + next.categories,
+    undo = Undo(
+        revisions = undo?.revisions.orEmpty() + next.undo?.revisions.orEmpty(),
+        redirects = undo?.redirects.orEmpty() + next.undo?.redirects.orEmpty(),
+        waiting = undo?.waiting.orEmpty() + next.undo?.waiting.orEmpty(),
+    ),
+)
 
 /** 메모 속 글자가 단락 제목, 각주, 사진으로 바뀌지 않게 한다. 링크와 취소선은 그대로 쓸 수 있다. */
 internal fun asWritten(line: String) =
@@ -137,16 +189,18 @@ fun Wiki.edit(docId: Long, rev: Int, section: Int?, text: String, now: Long): Ch
     val known = doc.sections.flatMap { it.lines }.flatMap(::sentences).mapTo(HashSet(), ::fact)
     val memoId = (memoById.keys.maxOrNull() ?: 0) + 1
     val written = ArrayList<String>()
-    val lines = text.replace("\r\n", "\n").split('\n').map { line ->
+    val typed = text.replace("\r\n", "\n").split('\n')
+    val lines = typed.zip(typed.kinds()).map { (line, kind) ->
         val restored = REF.replace(line) { match ->
             match.groupValues[1].toLongOrNull()?.let { doc.memoIds.getOrNull((it - 1).toInt()) }?.let { "[^$it]" }.orEmpty()
         }.trimEnd()
-        if (restored != restored.removeHeading() || photoIn(restored) != null) return@map restored
+        if (kind != LineKind.PROSE && kind != LineKind.QUOTE && kind != LineKind.ROW) return@map restored
         sentences(restored).joinToString("") { sentence ->
             val fact = fact(sentence)
             if (fact.isEmpty() || fact in known || isJoke(sentence) || onlyLinks(sentence)) return@joinToString sentence
             written += fact
             val end = sentence.trimEnd()
+            if (kind == LineKind.ROW) return@joinToString end.removeSuffix("|").trimEnd() + "[^$memoId] |"
             "$end[^$memoId]" + sentence.substring(end.length)
         }
     }
@@ -162,7 +216,7 @@ fun Wiki.edit(docId: Long, rev: Int, section: Int?, text: String, now: Long): Ch
     return revise(doc, Editor.ME, summary, doc.content.copy(body = body), now).copy(memos = memos)
 }
 
-internal fun fact(sentence: String) = plain(sentence).trim().removePrefix("-").trim()
+internal fun fact(sentence: String) = plainLine(sentence).removePrefix("-").trim()
 
 internal fun onlyLinks(sentence: String) =
     parseInline(sentence).let { spans -> spans.any { it.link != null } && spans.all { it.link != null || it.text.none(Char::isLetterOrDigit) } }

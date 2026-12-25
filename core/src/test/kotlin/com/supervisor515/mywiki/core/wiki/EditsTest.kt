@@ -316,4 +316,16 @@ class DatesTest {
         assertEquals("11월 8일", dates.ago(at("2026-11-08T21:16")))
         assertEquals("2025년 12월 24일", dates.ago(at("2025-12-24T19:03")))
     }
+
+    @Test fun `표를 고쳐도 모양이 깨지지 않는다`() {
+        var wiki = Wiki()
+        val memo = wiki.newMemo("# 표\n## 값\n| 가 | 나 |\n|---|---|\n| 1 | 2 |", emptyList(), 0)
+        wiki += Change(memos = listOf(memo))
+        wiki += wiki.place(memo, "표", 0)
+        val doc = wiki.find("표")!!
+        val change = wiki.edit(doc.id, doc.rev, 0, doc.editable(0).replace("| 1 | 2 |", "| 1 | 2 |\n| 3 | 4 |"), 0)!!
+        val table = parseBlocks(change.documents.single().sections[0].lines).filterIsInstance<Block.Table>().single()
+        assertEquals(listOf(listOf("1", "2"), listOf("3", "4[^2]")), table.rows)
+        assertEquals("3 · 4", change.memos.single().text)
+    }
 }

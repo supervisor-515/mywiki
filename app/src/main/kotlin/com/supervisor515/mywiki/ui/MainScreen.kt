@@ -114,7 +114,7 @@ fun MainScreen(
                         SheetHost(tidy.mode)
                         TidyNews()
                     }
-                    connection.account is AccountState.SignedOut -> Welcome(tidy, actions)
+                    connection.account is AccountState.SignedOut -> Welcome(actions)
                 }
             }
         }

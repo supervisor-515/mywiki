@@ -7,6 +7,7 @@ import androidx.browser.customtabs.CustomTabsIntent
 import androidx.core.net.toUri
 import com.supervisor515.mywiki.core.ai.ChatGptClient
 import com.supervisor515.mywiki.core.auth.ChatGptAuth
+import com.supervisor515.mywiki.core.tidy.PROMPT_VERSION
 import com.supervisor515.mywiki.core.tidy.TidyOptions
 import com.supervisor515.mywiki.data.Photos
 import com.supervisor515.mywiki.data.WikiStore
@@ -68,7 +69,7 @@ class AppContainer(app: Application) {
     )
     val model = WikiModel(store, Photos(File(app.filesDir, "photos")), tidying, scope, defaultMode = { prefs.tidy.value.mode })
 
-    val lab by lazy { LabRunner(File(app.filesDir, "lab.json"), connection, scope) { prefs.tidy.value.tone } }
+    val lab by lazy { LabRunner(File(app.filesDir, "lab-$PROMPT_VERSION.json"), connection, scope) { prefs.tidy.value.tone } }
 
     /** 앱이 화면에 보이는 동안은 알림 대신 화면 아래의 한 줄로 알린다. */
     var visible = false

@@ -18,7 +18,7 @@ data class Look(val theme: Theme = Theme.AUTO, val size: Int = 100)
  * @property notify 앱을 나가 있을 때 정리가 끝나면 알린다.
  */
 data class TidyPrefs(
-    val mode: TidyMode = TidyMode.AUTO, val tone: Tone = Tone.NORMAL, val near: Boolean = true, val notify: Boolean = false,
+    val mode: TidyMode = TidyMode.AUTO, val tone: Tone = Tone.MILD, val near: Boolean = true, val notify: Boolean = false,
 )
 
 /** 비밀이 아닌 간단한 설정 */
@@ -38,7 +38,7 @@ class Prefs(context: Context) {
     private val tidyState = MutableStateFlow(
         TidyPrefs(
             TidyMode.entries.find { it.name == prefs.getString("tidy_mode", null) } ?: TidyMode.AUTO,
-            Tone.entries.find { it.name == prefs.getString("tone", null) } ?: Tone.NORMAL,
+            Tone.entries.find { it.name == prefs.getString("jokes", null) } ?: Tone.MILD,
             prefs.getBoolean("near", true), prefs.getBoolean("notify", false),
         ),
     )
@@ -46,7 +46,7 @@ class Prefs(context: Context) {
 
     fun setTidy(tidy: TidyPrefs) {
         prefs.edit {
-            putString("tidy_mode", tidy.mode.name).putString("tone", tidy.tone.name)
+            putString("tidy_mode", tidy.mode.name).putString("jokes", tidy.tone.name)
             putBoolean("near", tidy.near).putBoolean("notify", tidy.notify)
         }
         tidyState.value = tidy

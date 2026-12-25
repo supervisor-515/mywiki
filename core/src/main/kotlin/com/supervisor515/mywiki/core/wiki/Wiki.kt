@@ -71,14 +71,29 @@ data class Document(
         REF.findAll(content.allText()).map { it.groupValues[1].toLong() }.distinct().toList()
     }
 
+    /** 이름을 붙여 적어 둔 출처. 순서대로 메모 다음 번호를 매긴다. */
+    val notes: Map<String, String> by lazy(LazyThreadSafetyMode.PUBLICATION) {
+        val lines = content.body.split('\n')
+        lines.zip(lines.kinds()).filter { it.second == LineKind.NOTE }.mapNotNull { noteIn(it.first) }.toMap()
+    }
+
     internal val searchText: String by lazy(LazyThreadSafetyMode.PUBLICATION) { bodyText().lowercase() }
 
     /** 문법 기호를 뺀 본문을 한 줄로 이은 것 */
-    fun bodyText(): String = content.body.lineSequence()
-        .filterNot { PHOTO.matches(it) }
-        .map { plain(it.removeHeading()).removePrefix("- ") }
-        .joinToString(" ")
+    fun bodyText(): String {
+        val lines = content.body.split('\n')
+        return lines.zip(lines.kinds()).filterNot { it.second in SILENT }
+            .joinToString(" ") { (line, kind) -> if (kind == LineKind.CODE) line else plainLine(line) }
+    }
+
+    /** 표, 안내문, 목록이 아닌 첫 글. 문서를 짧게 소개할 때 쓴다. */
+    val intro: List<String> by lazy(LazyThreadSafetyMode.PUBLICATION) {
+        val lines = content.body.split('\n')
+        lines.zip(lines.kinds()).filter { it.second == LineKind.PROSE }.map { it.first }.take(3)
+    }
 }
+
+private val SILENT = setOf(LineKind.BLANK, LineKind.DIVIDER, LineKind.FENCE, LineKind.PHOTO, LineKind.NOTE)
 
 private fun Content.allText() = info.joinToString("\n") { it.value } + "\n" + body
 

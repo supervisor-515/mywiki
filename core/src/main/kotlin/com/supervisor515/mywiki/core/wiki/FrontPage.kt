@@ -20,7 +20,7 @@ fun Wiki.frontPage(today: LocalDate, zone: ZoneId): FrontPage {
     val featured = documents.sortedByDescending { it.content.body.length }.take(10)
         .filter { it.content.body.length > 60 }.randomOrNull(random)
     val facts = documents.shuffled(random).asSequence().filter { it.id != featured?.id }.mapNotNull { doc ->
-        doc.sections.flatMap { it.lines }.flatMap(::sentences)
+        doc.sections.flatMap { s -> s.lines.zip(s.lines.kinds()).filter { it.second == LineKind.PROSE }.map { it.first } }.flatMap(::sentences)
             .filter { REF.containsMatchIn(it) && !isJoke(it) }
             .map { it.trim().removePrefix("- ") }
             .filter { plain(it).length in 12..70 && !it.startsWith("[[") }

@@ -125,13 +125,9 @@ class ScreenshotTest {
 
     @Test fun welcome() = shot("welcome", route = Route.Root(Tab.HOME), welcomed = false)
 
-    @Test fun welcomeTone() = shot("welcome_tone", route = Route.Root(Tab.HOME), welcomed = false) {
-        compose.onNodeWithText("다음").performClick()
-    }
-
     @Test @Config(qualifiers = "ko-rKR-w360dp-h780dp-xhdpi", fontScale = 2f)
     fun welcomeSignInLarge() = shot("welcome_sign_in_large", route = Route.Root(Tab.HOME), welcomed = false) {
-        repeat(2) { compose.onNodeWithText("다음").performClick() }
+        compose.onNodeWithText("다음").performClick()
     }
 
     @Test fun modelChoice() {

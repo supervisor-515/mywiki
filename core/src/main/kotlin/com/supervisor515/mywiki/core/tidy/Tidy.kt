@@ -27,15 +27,18 @@ enum class TidyMode {
  * 메모 하나를 정리하는 일
  * @property target 넣을 문서가 정해져 있으면 그 제목
  * @property wrong 사용자가 틀렸다고 한 문장. 있으면 메모는 이미 문서에 들어 있고, 다른 문서의 같은 내용만 고친다.
+ * @property research 메모에 적힌 것을 웹에서 찾아 [target] 문서를 채운다. 사용자가 시켰을 때만 쓴다.
  */
 @Serializable
-data class TidyTask(val memoId: Long, val mode: TidyMode, val target: String? = null, val wrong: String? = null)
+data class TidyTask(
+    val memoId: Long, val mode: TidyMode, val target: String? = null, val wrong: String? = null, val research: Boolean = false,
+)
 
 /**
  * @property near 메모가 들어갈 문서 말고 이웃 문서도 고친다.
  * @property rules 사용자가 배치를 고쳐 준 기록
  */
-data class TidyOptions(val tone: Tone = Tone.NORMAL, val near: Boolean = true, val rules: List<String> = emptyList())
+data class TidyOptions(val tone: Tone = Tone.MILD, val near: Boolean = true, val rules: List<String> = emptyList())
 
 enum class TidyStep { FIND, WRITE, REVIEW }
 
@@ -47,6 +50,7 @@ data class TidyProgress(
     val documents: List<String> = emptyList(),
     /** 찾기 단계에서 정한, 메모가 들어갈 제목 */
     val home: String? = null,
+    val research: Research? = null,
     val written: Written? = null,
     /** [written]을 쓸 때 보여 준 문서의 판 */
     val base: Map<Long, Int> = emptyMap(),

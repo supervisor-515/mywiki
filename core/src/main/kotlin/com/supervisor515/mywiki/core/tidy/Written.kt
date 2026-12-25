@@ -25,7 +25,29 @@ data class Found(
 data class Written(
     val documents: List<WrittenDocument> = emptyList(),
     val newCategories: List<NewCategory> = emptyList(),
+    /** 메모의 숫자로 계산해서 쓴 값들. 코드가 다시 계산해 본다. */
+    val sums: List<Sum> = emptyList(),
 )
+
+/** @property formula "12000 + 8500"처럼 메모의 숫자로 쓴 식 */
+@Serializable
+data class Sum(val number: String, val formula: String)
+
+/** 통째로 올린 문서를 어디에 꽂을지 */
+@Serializable
+data class Shelved(
+    val title: String = "",
+    val categories: List<String> = emptyList(),
+    val parent: String? = null,
+    val aliases: List<String> = emptyList(),
+    val newCategories: List<NewCategory> = emptyList(),
+)
+
+/** 웹에서 찾은 글. 글 안의 [^이름]이 [sources]를 가리킨다. */
+@Serializable
+data class Research(val text: String, val sources: List<Source>) {
+    @Serializable data class Source(val name: String, val title: String, val url: String)
+}
 
 @Serializable
 data class NewCategory(val name: String, val parent: String? = null, val description: String = "")
@@ -41,6 +63,8 @@ data class WrittenDocument(
     val aliases: List<String> = emptyList(),
     /** 정보상자 전체 */
     val info: List<InfoRow> = emptyList(),
+    /** 참이면 [sections]가 문서 전체다. 거짓이면 바뀐 단락만 있다. */
+    val rewrite: Boolean = false,
     val sections: List<WrittenSection> = emptyList(),
 )
 
@@ -99,6 +123,7 @@ internal object Schema {
         put("additionalProperties", false)
     }
 
+    private val newCategories = list(record("name" to text, "parent" to maybe, "description" to text))
     val found = record("home" to text, "related" to list(text), "corrected" to text)
     val written = record(
         "documents" to list(
@@ -109,13 +134,16 @@ internal object Schema {
                 "parent" to maybe,
                 "aliases" to list(text),
                 "info" to list(record("name" to text, "value" to text)),
+                "rewrite" to type("boolean"),
                 "sections" to list(
                     record("at" to maybe, "after" to maybe, "level" to type("integer"), "heading" to text, "text" to text),
                 ),
             ),
         ),
-        "newCategories" to list(record("name" to text, "parent" to maybe, "description" to text)),
+        "newCategories" to newCategories,
+        "sums" to list(record("number" to text, "formula" to text)),
     )
+    val shelved = record("title" to text, "categories" to list(text), "parent" to maybe, "aliases" to list(text), "newCategories" to newCategories)
     val review = record("problems" to list(record("sentence" to text, "why" to text)))
     val shortened = record("text" to text)
 }

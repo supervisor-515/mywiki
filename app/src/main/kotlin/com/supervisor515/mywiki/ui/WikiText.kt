@@ -28,17 +28,23 @@ import androidx.compose.ui.text.style.BaselineShift
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.withLink
 import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.platform.LocalUriHandler
+import androidx.compose.ui.text.font.FontStyle
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.supervisor515.mywiki.core.wiki.BREAK
+import com.supervisor515.mywiki.core.wiki.Document
 import com.supervisor515.mywiki.core.wiki.parseInline
 import com.supervisor515.mywiki.core.wiki.plain
 import com.supervisor515.mywiki.core.wiki.sentences
 
 private const val TITLE = "title"
 private const val MEMO = "memo"
+private const val WEB = "web"
 
 /**
- * 링크, 각주, 취소선이 있는 글 한 줄. 링크를 길게 누르면 미리 본다.
- * @param refs 각주 번호를 매길 메모 순서. null이면 각주를 그리지 않는다.
+ * 링크, 각주, 굵은 글씨가 있는 글 한 줄. 문서 링크를 길게 누르면 미리 본다.
+ * @param doc 각주 번호를 매길 문서. null이면 각주를 그리지 않는다.
  * @param marked 바탕을 칠할 문장
  */
 @Composable
@@ -47,35 +53,48 @@ fun WikiText(
     modifier: Modifier = Modifier,
     style: TextStyle = type.body,
     color: Color = colors.ink,
-    refs: List<Long>? = null,
+    doc: Document? = null,
     marked: Set<String> = emptySet(),
 ) {
     val ui by rememberUpdatedState(ui)
     val c = colors
     val wiki = ui.wiki
-    val annotated = remember(text, refs, marked, c, wiki, style) {
+    val uris = rememberUpdatedState(LocalUriHandler.current)
+    val annotated = remember(text, doc, marked, c, wiki, style) {
         buildAnnotatedString {
-            for (sentence in sentences(text)) {
-                val mark = marked.isNotEmpty() && plain(sentence).trim() in marked
+            for (sentence in sentences(BREAK.replace(text, "\n"))) {
+                val mark = marked.isNotEmpty() && plain(sentence).replace('\n', ' ').trim() in marked
                 withStyle(if (mark) SpanStyle(background = c.mark) else SpanStyle()) {
                     parseInline(sentence).forEach { span ->
                         val ref = span.ref
                         val title = span.link
+                        val url = span.url
                         val strike = if (span.strike) TextDecoration.LineThrough else TextDecoration.None
+                        val small = SpanStyle(c.accent, type12(style), baselineShift = BaselineShift(0.35f))
+                        val weight = if (span.bold) FontWeight.Bold else null
+                        val slant = if (span.italic) FontStyle.Italic else null
                         when {
-                            ref != null -> refs?.indexOf(ref)?.takeIf { it >= 0 }?.let { index ->
-                                val look = SpanStyle(c.accent, type12(style), baselineShift = BaselineShift(0.35f))
-                                withLink(clickable(MEMO, ref.toString(), look) { ui.nav.open(Sheet.MemoSource(ref)) }) {
+                            ref != null -> doc?.memoIds?.indexOf(ref)?.takeIf { it >= 0 }?.let { index ->
+                                withLink(clickable(MEMO, ref.toString(), small) { ui.nav.open(Sheet.MemoSource(ref)) }) {
                                     append("[${index + 1}]")
                                 }
                             }
+                            span.note != null -> doc?.notes?.keys?.indexOf(span.note)?.takeIf { it >= 0 }?.let { index ->
+                                withLink(clickable(MEMO, span.note.orEmpty(), small) { ui.nav.open(Sheet.WebSource(doc.notes.getValue(span.note!!))) }) {
+                                    append("[${doc.memoIds.size + index + 1}]")
+                                }
+                            }
+                            url != null -> withLink(clickable(WEB, url, SpanStyle(c.accent, fontWeight = weight, textDecoration = TextDecoration.Underline)) { uris.value.openUri(url) }) {
+                                append(span.text)
+                            }
                             title != null -> {
                                 val known = wiki.find(title) != null
-                                val look = SpanStyle(if (known) c.accent else c.linkMissing, textDecoration = strike)
+                                val look = SpanStyle(if (known) c.accent else c.linkMissing, fontWeight = weight, textDecoration = strike)
                                 withLink(clickable(TITLE, title, look) { ui.openTitle(title) }) { append(span.text) }
                             }
                             span.strike -> withStyle(SpanStyle(c.ink3, textDecoration = strike)) { append(span.text) }
-                            else -> append(span.text)
+                            span.code -> withStyle(SpanStyle(fontWeight = weight, background = c.fill)) { append(span.text) }
+                            else -> withStyle(SpanStyle(fontWeight = weight, fontStyle = slant)) { append(span.text) }
                         }
                     }
                 }

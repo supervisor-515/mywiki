@@ -5,25 +5,31 @@ import com.supervisor515.mywiki.core.wiki.Change
 import com.supervisor515.mywiki.core.wiki.Document
 import com.supervisor515.mywiki.core.wiki.EditRefused
 import com.supervisor515.mywiki.core.wiki.Editor
+import com.supervisor515.mywiki.core.wiki.Imported
+import com.supervisor515.mywiki.core.wiki.isDocument
+import com.supervisor515.mywiki.core.wiki.readDocument
 import com.supervisor515.mywiki.core.wiki.Memo
 import com.supervisor515.mywiki.core.wiki.Undo
 import com.supervisor515.mywiki.core.wiki.Wiki
 import com.supervisor515.mywiki.core.wiki.asWritten
 import com.supervisor515.mywiki.core.wiki.cleanTitle
 import com.supervisor515.mywiki.core.wiki.isJoke
+import com.supervisor515.mywiki.core.wiki.isRow
 import com.supervisor515.mywiki.core.wiki.photoIn
 import com.supervisor515.mywiki.core.wiki.place
 import com.supervisor515.mywiki.core.wiki.plain
 import com.supervisor515.mywiki.core.wiki.revise
 import com.supervisor515.mywiki.core.wiki.sentences
 import com.supervisor515.mywiki.core.wiki.toBody
+import java.time.Instant
+import java.time.LocalDate
 import java.time.ZoneId
 
 /** 이보다 작은 위키는 문서를 모두 보여 주고 찾기 단계를 건너뛴다. */
 private const val SMALL_WIKI = 6_000
 
 /** 한 번에 보여 줄 문서와 옛 메모의 글자 수 */
-private const val MAX_SHOWN = 40_000
+private const val MAX_SHOWN = 60_000
 private const val MAX_SOURCES = 20_000
 
 /** 문서 목록에 올릴 개수. 더 많으면 메모와 가까운 것만 올린다. */
@@ -51,6 +57,7 @@ class Tidier(private val zone: ZoneId, private val ask: suspend (Prompt) -> Answ
     ): Tidied {
         val memo = wiki.memoById.getValue(task.memoId)
         val run = Run(wiki, memo, task, options, now, from, save)
+        if (task.wrong == null && !task.research && isDocument(memo.text)) return run.shelve()
         return if (task.mode == TidyMode.RAW || task.mode == TidyMode.SPELL) run.placeAsWritten() else run.rewrite()
     }
 
@@ -63,10 +70,29 @@ class Tidier(private val zone: ZoneId, private val ask: suspend (Prompt) -> Answ
             save(next)
         }
 
-        suspend fun send(prompt: Prompt): String {
-            val answer = ask(prompt)
-            progress = progress.copy(calls = progress.calls + 1, tokens = progress.tokens + (answer.usage?.total ?: 0))
-            return answer.text
+        private val today: LocalDate = Instant.ofEpochMilli(now).atZone(zone).toLocalDate()
+
+        suspend fun answer(prompt: Prompt): Answer = ask(prompt).also {
+            progress = progress.copy(calls = progress.calls + 1, tokens = progress.tokens + (it.usage?.total ?: 0))
+        }
+
+        suspend fun send(prompt: Prompt): String = answer(prompt).text
+
+        /** 완성된 문서를 올린 것이면 글은 그대로 두고 제목, 분류, 상위 문서, 다른 이름만 정한다. */
+        suspend fun shelve(): Tidied {
+            val whole = readDocument(memo.text, memo.id)
+            val fixed = task.target ?: whole.alias?.let(wiki::find)?.title ?: whole.title
+            if (task.mode == TidyMode.RAW && fixed != null) return putAsWritten(fixed, memo.text)
+            val listed = if (wiki.documents.size <= MAX_LISTED) wiki.documents else wiki.near((whole.title ?: "") + "\n" + whole.body.take(3_000), MAX_LISTED)
+            val shelf = parseAnswer<Shelved>(send(Prompts.shelve(wiki, whole, listed, zone))) ?: throw TidyFailed("shelve_format")
+            val title = cleanTitle(fixed ?: shelf.title).ifEmpty { titleOf(memo) }
+            val doc = WrittenDocument(
+                title, if (wiki.find(title) == null) "올린 문서를 옮김" else "올린 글을 옮김", shelf.categories, whole.parent?.takeIf { wiki.find(it) != null } ?: shelf.parent,
+                listOfNotNull(whole.alias) + shelf.aliases,
+            )
+            val assembly = assemble(Written(listOf(doc), shelf.newCategories), wiki.byId.keys, whole)
+            assembly.problems.firstOrNull()?.let { throw TidyFailed(it) }
+            return finish(assembly)
         }
 
         fun report(assembly: Assembly?) = TidyReport(
@@ -122,7 +148,8 @@ class Tidier(private val zone: ZoneId, private val ask: suspend (Prompt) -> Answ
             val documents = progress.documents.mapNotNull(wiki::find).distinctBy { it.id }
             if (task.wrong != null && documents.isEmpty()) return Tidied(Change(), report(null))
             val sources = sourcesFor(documents)
-            val prompt = Prompts.write(wiki, memo, documents, sources, progress.home, task, options, zone)
+            val research = progress.research
+            val prompt = Prompts.write(wiki, memo, documents, sources, progress.home, task, options, zone, research)
             val base = documents.associate { it.id to it.rev }
             val known = (sources + memo).associateBy { it.id }
 
@@ -134,15 +161,17 @@ class Tidier(private val zone: ZoneId, private val ask: suspend (Prompt) -> Answ
                 update(progress.copy(step = TidyStep.REVIEW, written = written, base = base))
             }
             while (true) {
-                val assembly = written?.let { assemble(it, base.keys) }
+                val answer = written
+                val assembly = answer?.let { assemble(it, base.keys) }
+                val evidence = Evidence(known, zone, research, answer?.sums.orEmpty(), task.wrong?.let(::refsIn)?.toSet(), documents)
                 val problems = when {
                     assembly == null -> listOf("답을 정해진 형식으로 읽을 수 없다.")
-                    else -> assembly.problems + assembly.edited.flatMap { it.check(known, zone, task.wrong?.let(::refsIn)?.toSet()) } +
-                        if (task.wrong == null && assembly.skipped.isEmpty()) missingFrom(memo, assembly.edited, zone) else emptyList()
-                }.ifEmpty { review(assembly!!, known.values) }
+                    else -> assembly.problems + evidence.wrongSums + assembly.edited.flatMap { it.check(evidence) } +
+                        if (task.wrong == null && !task.research && assembly.skipped.isEmpty()) missingFrom(memo, assembly.edited, zone) else emptyList()
+                }.ifEmpty { review(assembly!!, known.values, answer) }
                 if (problems.isEmpty()) return finish(assembly!!)
                 if (progress.rewritten) {
-                    if (task.wrong != null) return Tidied(Change(), report(null).copy(problems = problems))
+                    if (task.wrong != null || task.research) return Tidied(Change(), report(null).copy(problems = problems))
                     val home = task.target ?: written?.documents?.firstOrNull { wiki.find(cleanTitle(it.title))?.locked != true }?.title ?: progress.home
                     return putAsWritten(home.orEmpty(), memo.text).let { Tidied(it.change, it.report.copy(asWritten = true, problems = problems)) }
                 }
@@ -160,23 +189,30 @@ class Tidier(private val zone: ZoneId, private val ask: suspend (Prompt) -> Answ
             return Tidied(assembly.change, report(assembly))
         }
 
-        fun assemble(written: Written, shown: Set<Long>) = wiki.assemble(
-            memo, written, shown, now = now,
+        fun assemble(written: Written, shown: Set<Long>, whole: Imported? = null) = wiki.assemble(
+            memo, written, shown, now = now, today = today, whole = whole, research = progress.research,
             jokes = options.tone != Tone.MILD && task.mode != TidyMode.SERIOUS,
             target = task.target.takeIf { task.wrong == null }?.let { wiki.find(it)?.title ?: cleanTitle(it) },
-            near = options.near || task.wrong != null,
-            correcting = task.wrong != null,
+            near = !task.research && (options.near || task.wrong != null),
+            free = task.wrong != null || task.research,
         )
 
-        suspend fun review(assembly: Assembly, sources: Collection<Memo>): List<String> {
+        suspend fun review(assembly: Assembly, sources: Collection<Memo>, written: Written): List<String> {
             if (assembly.edited.isEmpty()) return emptyList()
-            val review = parseAnswer<Review>(send(Prompts.review(memo, sources, assembly.edited, task, zone))) ?: throw TidyFailed("review_format")
+            val review = parseAnswer<Review>(send(Prompts.review(memo, sources, assembly.edited, task, zone, written, progress.research))) ?: throw TidyFailed("review_format")
             save(progress)
             return review.problems.map { "“${plain(it.sentence).trim()}”: ${it.why}" }
         }
 
         /** AI에게 보여 줄 문서를 고른다. */
         suspend fun choose(): TidyProgress {
+            if (task.research) {
+                val target = task.target!!
+                val found = answer(Prompts.research(wiki.find(target), target, memo.text, today))
+                val research = researchFrom(found, memo.id)
+                if (research.sources.isEmpty()) throw TidyFailed("no_sources")
+                return progress.copy(step = TidyStep.WRITE, documents = fit(listOf(target) + wiki.around(target) + wiki.near(target, 2).map { it.title }), home = target, research = research)
+            }
             val next = progress.copy(step = TidyStep.WRITE)
             if (task.wrong != null) {
                 val ids = refsIn(task.wrong).toSet()
@@ -211,6 +247,8 @@ class Tidier(private val zone: ZoneId, private val ask: suspend (Prompt) -> Answ
             var room = MAX_SOURCES
             return documents.flatMap { doc -> doc.memoIds.sortedDescending() }.distinct().filter { it != memo.id }
                 .mapNotNull(wiki.memoById::get)
+                // 통째로 올린 글은 문서에 그대로 들어 있다.
+                .filterNot { isDocument(it.text) }
                 .filter { (it.text.length <= room).also { fits -> if (fits) room -= it.text.length } }
                 .sortedBy { it.id }
         }
@@ -229,10 +267,28 @@ class Tidier(private val zone: ZoneId, private val ask: suspend (Prompt) -> Answ
         val change = revise(doc, Editor.AI, "‘${old.title}’ 단락을 줄임", doc.content.copy(body = sections.toBody()), now)
         val after = change.documents.single()
         val shorter = plain(answer).length < plain(text).length
-        val sound = Edited(doc, after).check(sources.associateBy { it.id }, zone, correction = emptySet()).isEmpty()
+        val sound = Edited(doc, after).check(Evidence(sources.associateBy { it.id }, zone, correction = emptySet(), shown = listOf(doc))).isEmpty()
         if (!shorter || !sound) throw TidyFailed("shorten_check")
         return change
     }
+}
+
+private val MD_LINK = Regex("""\(?\[[^\[\]]*\]\((https?://[^\s()]+(?:\([^\s()]*\))?[^\s()]*)\)\)?""")
+
+/** 검색 결과의 주소마다 이름을 붙이고, 글 속의 주소를 그 이름의 각주로 바꾼다. */
+internal fun researchFrom(answer: Answer, memoId: Long): Research {
+    fun clean(url: String) = url.replace(Regex("""[?&]utm_source=[^&#]*"""), "").trimEnd('/')
+    val links = answer.links.filter { it.url.startsWith("http") }
+    val sources = links.distinctBy { clean(it.url) }.mapIndexed { i, link -> Research.Source("웹$memoId-${i + 1}", link.title, clean(link.url)) }
+    fun ref(url: String) = sources.find { it.url == clean(url) }?.let { "[^${it.name}]" }
+    var text = answer.text
+    // 글에 주소가 없는 출처는 알려 준 자리에 붙인다. 뒤에서부터 넣어야 자리가 밀리지 않는다.
+    for (link in links.filter { it.url !in text }.sortedByDescending { it.end }) {
+        val at = link.end.coerceIn(0, text.length)
+        text = text.substring(0, at) + ref(link.url) + text.substring(at)
+    }
+    text = MD_LINK.replace(text) { match -> ref(match.groupValues[1]) ?: match.value }
+    return Research(text, sources)
 }
 
 /** 그 사이 근거로 삼은 문서가 바뀌었는지 */
@@ -290,9 +346,11 @@ fun Wiki.correct(docId: Long, section: Int, wrong: String, right: String, now: L
         sentences(line).joinToString("") { sentence ->
             if (done || sentence != wrong) return@joinToString sentence
             done = true
-            val bullet = if (sentence.startsWith("- ")) "- " else ""
-            val end = sentence.takeLastWhile(Char::isWhitespace)
-            bullet + asWritten(memo.text.replace(Regex("""\s*\n\s*"""), " ")) + "[^${memo.id}]" + end
+            val fixed = asWritten(memo.text.replace(Regex("""\s*\n\s*"""), " ")) + "[^${memo.id}]"
+            // 표의 줄은 앱이 알아서 나눌 수 없어, 틀린 줄을 두고 맞는 내용을 마지막 칸에 적는다.
+            if (isRow(sentence)) return@joinToString sentence.trimEnd().removeSuffix("|").trimEnd() + "<br>바로잡음: ${fixed.replace("|", "/")} |"
+            val lead = Regex("""^\s*(?:>\s*)?(?:[-*+]\s+(?:\[[ xX]\]\s+)?|\d{1,3}[.)]\s+)?""").find(sentence)!!.value
+            lead + fixed + sentence.takeLastWhile(Char::isWhitespace)
         }
     }
     if (!done) throw EditRefused(EditRefused.Reason.CHANGED_MEANWHILE)

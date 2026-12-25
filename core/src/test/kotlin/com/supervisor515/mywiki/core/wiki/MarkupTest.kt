@@ -1,6 +1,8 @@
 package com.supervisor515.mywiki.core.wiki
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Test
 import kotlin.random.Random
 
@@ -31,7 +33,7 @@ class MarkupTest {
     }
 
     @Test fun `짝이 없는 기호는 글자 그대로 둔다`() {
-        assertEquals("아~~ 좋다 [[ 1] [^a]", plain("아~~ 좋다 [[ 1] [^a]"))
+        assertEquals("아~~ 좋다 [[ 1] ** 3*4 [^", plain("아~~ 좋다 [[ 1] ** 3*4 [^"))
     }
 
     @Test fun `문장으로 나눈다`() {
@@ -73,5 +75,75 @@ class MarkupTest {
             assertEquals(a, rows.filter { it.kind != DiffKind.ADDED }.map { it.text })
             assertEquals(b, rows.filter { it.kind != DiffKind.REMOVED }.map { it.text })
         }
+    }
+
+    @Test fun `글 안의 문법을 나눈다`() {
+        val spans = parseInline("**굵게 [[문서|글]]** *기울임* `a*b` 3*4*5 [글](https://a.com/x_(y)) https://b.com/c. [^spec] ** \\| 2 * 3")
+        assertEquals("굵게 글 기울임 a*b 3*4*5 글 https://b.com/c.  ** | 2 * 3", spans.joinToString("") { it.text })
+        assertTrue(spans.first { it.link == "문서" }.bold && spans.first { it.text == "기울임" }.italic && spans.first { it.text == "a*b" }.code)
+        assertEquals(listOf("https://a.com/x_(y)", "https://b.com/c"), spans.mapNotNull { it.url })
+        assertEquals("spec", spans.single { it.note != null }.note)
+    }
+
+    @Test fun `표와 목록과 접는 글을 덩어리로 나눈다`() {
+        val blocks = parseBlocks(
+            """
+            글
+            | 이름 | 값 |
+            |:---|---:|
+            | [[가|나]] | `a|b` <br> 2 |
+            | 짧은 줄 |
+            - 하나
+              - [x] 둘
+            1. 셋
+            2026. 겨울
+            > 안내
+            > 둘째
+            ```text
+            # 제목 아님
+            | 표 아님 |
+            ```
+            <details>
+            <summary>펼쳐 <b>보기</b></summary>
+            | 가 |
+            |---|
+            </details>
+            [^a]: 출처
+            """.trimIndent().split('\n'),
+        )
+        assertEquals(Block.Table(listOf("이름", "값"), listOf(listOf("[[가|나]]", "`a|b` <br> 2"), listOf("짧은 줄", "")), listOf(false, true)), blocks[1])
+        assertEquals(listOf(Block.Item(0, "•", "하나"), Block.Item(1, "•", "둘", true), Block.Item(0, "1.", "셋"), Block.Text("2026. 겨울")), blocks.subList(2, 6))
+        assertEquals(Block.Quote(listOf("안내", "둘째")), blocks[6])
+        assertEquals(Block.Code("# 제목 아님\n| 표 아님 |"), blocks[7])
+        assertEquals(Block.Fold("펼쳐 <b>보기</b>", listOf(Block.Table(listOf("가"), emptyList(), listOf(false)))), blocks[8])
+        assertEquals(9, blocks.size)
+    }
+
+    @Test fun `하위 단락은 세 단계까지 번호를 매기고 코드 안의 샵은 제목이 아니다`() {
+        val sections = parseSections("## 가\n### 나\n#### 다\n#### 라\n```\n## 코드\n```\n## 마\n#### 바")
+        assertEquals(listOf("1.", "1.1.", "1.1.1.", "1.1.2.", "2.", "2.1."), sections.map { it.number })
+        assertEquals("## 가\n### 나\n#### 다\n#### 라\n```\n## 코드\n```\n## 마\n### 바", sections.toBody())
+    }
+
+    @Test fun `아무 글이나 넣어도 나눈 글이 사라지지 않고 멈추지 않는다`() {
+        val random = kotlin.random.Random(5)
+        val bits = listOf("|", "---", "```", "<details>", "</details>", "<summary>", "> ", "- ", "1. ", "**", "*", "`", "[[", "]]", "[^a]", "[^a]: ", "~~", "\n", "\n", "가나", " ", "# ", "](https://a.b)", "[", "\\")
+        repeat(20_000) {
+            val text = List(random.nextInt(25)) { bits[random.nextInt(bits.size)] }.joinToString("")
+            parseBlocks(text.split('\n'))
+            parseSections(text)
+            text.split('\n').forEach { line -> assertEquals(line, sentences(line).joinToString("")) }
+            Content(body = text).units()
+            Document(1, "글", Content(body = readDocument(text, 1).body), 1, 0).bodyText()
+        }
+    }
+
+    @Test fun `완성된 문서와 메모를 가린다`() {
+        assertTrue(isDocument("# 제목\n| 가 | 나 |\n|---|---|\n| 1 | 2 |"))
+        assertTrue(isDocument("## 하나\n글\n## 둘\n글"))
+        assertFalse(isDocument("# 오늘 할 일\n빨래"))
+        assertTrue(isDocument(withFileName("todo.md", "# 오늘 할 일\n빨래")))
+        assertFalse(isDocument("김치찌개 끓임\n- 돼지고기\n- 묵은지"))
+        assertFalse(isDocument("```\n## a\n## b\n```"))
     }
 }

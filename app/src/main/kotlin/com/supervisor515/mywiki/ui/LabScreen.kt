@@ -24,6 +24,8 @@ import androidx.compose.ui.semantics.semantics
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.supervisor515.mywiki.core.tidy.Lab
 import com.supervisor515.mywiki.core.tidy.LabResult
+import com.supervisor515.mywiki.core.wiki.parseBlocks
+import com.supervisor515.mywiki.core.wiki.parseSections
 import com.supervisor515.mywiki.tidy.LabRunner
 import java.util.Locale
 
@@ -99,7 +101,10 @@ private fun Trial(result: LabResult, mark: (LabResult) -> Unit) {
         )
         result.pages.forEach { page ->
             Text(page.title + if (page.fresh) " (새 문서)" else "", Modifier.padding(top = Space.x2), style = type.item, color = colors.accent)
-            page.text.lines().filter { it.isNotBlank() }.forEach { WikiText(it, style = type.bodyCompact) }
+            parseSections(page.text).forEach { section ->
+                if (section.title.isNotEmpty()) Text(section.title, Modifier.padding(top = Space.x2), style = type.subsection, color = colors.ink)
+                parseBlocks(section.lines).forEach { BlockView(it, null, style = type.bodyCompact) }
+            }
         }
         result.problems.forEach { Text(it, Modifier.padding(top = Space.x1), style = type.meta, color = colors.ink3) }
         FlowRow(Modifier.padding(top = Space.x2), horizontalArrangement = Arrangement.spacedBy(Space.x2)) {

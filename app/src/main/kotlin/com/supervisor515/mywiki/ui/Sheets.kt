@@ -76,6 +76,8 @@ fun SheetHost(defaultMode: TidyMode) {
             MessageBar(Modifier.padding(bottom = Space.x3))
             when (sheet) {
                 is Sheet.MemoSource -> MemoSheet(sheet.memoId)
+                is Sheet.WebSource -> SourceSheet(sheet.note)
+                is Sheet.Research -> ResearchSheet(sheet.title)
                 is Sheet.Peek -> PeekSheet(sheet.title)
                 is Sheet.More -> MoreSheet(sheet.docId)
                 is Sheet.Backlinks -> BacklinksSheet(sheet.docId)
@@ -116,6 +118,26 @@ private fun MemoSheet(memoId: Long) {
 }
 
 @Composable
+private fun SourceSheet(note: String) {
+    SheetTitle("웹에서 찾은 내용")
+    WikiText(note, Modifier.screenPadding(), type.row)
+    Quiet("내가 시켰을 때 조사한 내용이에요. 그 뒤에 바뀌었을 수 있어요.")
+}
+
+@Composable
+private fun ResearchSheet(title: String) {
+    val ui = ui
+    val field = rememberTextFieldState()
+    SheetTitle("‘$title’ 조사해서 채우기")
+    WikiField(
+        field, "조사할 것", "비워 두면 빠진 내용을 알아서 찾아요",
+        Modifier.screenPadding(), lines = TextFieldLineLimits.MultiLine(2, 5), autoFocus = true,
+    )
+    Quiet("웹에서 찾은 내용에는 출처와 확인한 날을 적어요. 지금 문서 내용을 OpenAI로 보내요.")
+    SheetButton("조사하기") { ui.model.research(title, field.text.toString()) { ui.nav.open(Route.Saved(it)) } }
+}
+
+@Composable
 private fun PeekSheet(title: String) {
     val ui = ui
     val doc = ui.wiki.find(title)
@@ -138,6 +160,7 @@ private fun MoreSheet(docId: Long) {
         ui.model.startEditing(docId, null)
         nav.open(Route.Edit(docId))
     }
+    if (ui.model.tidying.connected && !doc.locked) ListRow("조사해서 채우기", sub = "웹에서 찾아 출처와 함께 적어요") { nav.open(Sheet.Research(doc.title)) }
     ListRow("원본 메모 보기", sub = "메모 ${doc.memoIds.size}개") { nav.open(Route.Memos(docId)) }
     ListRow("분류 고치기") { nav.open(Sheet.Categories(docId)) }
     ListRow("제목 바꾸기") { nav.open(Sheet.Rename(docId)) }

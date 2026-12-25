@@ -1,33 +1,57 @@
 package com.supervisor515.mywiki.core.tidy
 
 import com.supervisor515.mywiki.core.wiki.Document
+import com.supervisor515.mywiki.core.wiki.LineKind
 import com.supervisor515.mywiki.core.wiki.Memo
+import com.supervisor515.mywiki.core.wiki.NOTE
 import com.supervisor515.mywiki.core.wiki.fact
 import com.supervisor515.mywiki.core.wiki.isJoke
+import com.supervisor515.mywiki.core.wiki.kinds
 import com.supervisor515.mywiki.core.wiki.onlyLinks
-import com.supervisor515.mywiki.core.wiki.photoIn
 import com.supervisor515.mywiki.core.wiki.plain
 import com.supervisor515.mywiki.core.wiki.sentences
+import java.math.BigDecimal
+import java.math.MathContext
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
 
 /*
- * AI에게 묻지 않고 코드로 하는 검사. 숫자와 출처는 여기서 확실하게 막고,
+ * AI에게 묻지 않고 코드로 하는 검사. 숫자, 주소, 출처는 여기서 확실하게 막고,
  * 뜻이 달라졌는지는 AI 검수가 본다.
  */
 
-private val DIGITS = Regex("""\d+""")
+private val DIGITS = Regex("""\d+(?:\.\d+)?""")
+private val DOT_DATE = Regex("""(?<![\d.])(\d{2,4})\.\s?(\d{1,2})\.\s?(\d{1,2})(?!\d)""")
 private val COMMA = Regex("""(?<=\d),(?=\d{3}(\D|$))""")
-private val COUNT = Regex("""(\d+)\s*(?:번|회|차례|개|가지|곳|편|명|장)""")
+private val COUNT = Regex("""(\d+)\s*(?:번|회|차례|개|가지|곳|편|명|장|건|권|대|종|끼|잔)""")
 private val URL = Regex("""https?://[^\s<>"'\])]+""")
 private val BULLET = Regex("""(?m)^\s*\d+[.)]\s""")
-/** "직접 끓인 찌개의 목록이다."처럼 문서 자체를 소개하는 문장 */
-private val ABOUT = Regex("""(목록|문서|모음|기록)(이다|다)?\.?$""")
 private val RELATIVE = Regex("""어제|그제|그저께|엊그제|내일|모레|지난|저번|이번|다음|며칠|주말|전에|작년|재작년|내년|올해|새해|월요일|화요일|수요일|목요일|금요일|토요일|일요일""")
+private val UNITS = mapOf("억" to 100_000_000L, "천만" to 10_000_000L, "백만" to 1_000_000L, "만" to 10_000L, "천" to 1_000L, "백" to 100L)
+private val KOREAN = Regex("""\d+(?:\.\d+)?(?:억|천만|백만|만|천|백)(?:\s?\d+(?:\.\d+)?(?:천만|백만|만|천|백))*(?:\d+)?""")
+private val KOREAN_PART = Regex("""(\d+(?:\.\d+)?)(억|천만|백만|만|천|백)?""")
+
+/** "3만 2천", "3.2만", "32,000"을 모두 "32000"으로 */
+private fun flat(text: String): String = KOREAN.replace(COMMA.replace(text, "")) { match ->
+    KOREAN_PART.findAll(match.value).fold(BigDecimal.ZERO) { sum, part ->
+        sum + part.groupValues[1].toBigDecimal() * BigDecimal(UNITS[part.groupValues[2]] ?: 1)
+    }.stripTrailingZeros().toPlainString()
+}
 
 private fun digits(text: String): Set<String> =
-    DIGITS.findAll(COMMA.replace(text, "")).mapTo(HashSet()) { it.value.trimStart('0').ifEmpty { "0" } }
+    DIGITS.findAll(DOT_DATE.replace(flat(text), "$1 $2 $3")).mapTo(HashSet()) { match ->
+        val whole = match.value.substringBefore('.').trimStart('0').ifEmpty { "0" }
+        val rest = match.value.substringAfter('.', "").trimEnd('0')
+        if (rest.isEmpty()) whole else "$whole.$rest"
+    }
+
+/** "12.24"가 12월 24일일 수 있을 때의 달과 날 */
+private fun asDate(number: String): List<String> = number.split('.').map { it.trimStart('0') }
+    .takeIf { (m, d) -> m.toIntOrNull() in 1..12 && d.toIntOrNull() in 1..31 }.orEmpty()
+
+private fun counts(text: String, limit: Int): Set<String> =
+    COUNT.findAll(text).map { it.groupValues[1] }.filter { n -> n.toIntOrNull()?.let { it <= limit } == true }.toSet()
 
 internal fun urls(text: String): Set<String> = URL.findAll(text).mapTo(LinkedHashSet()) { it.value.trimEnd('.', ',', ')') }
 
@@ -37,8 +61,10 @@ private fun Memo.date(zone: ZoneId): LocalDate = Instant.ofEpochMilli(at).atZone
 private fun numbersFrom(memo: Memo, zone: ZoneId): Set<String> = buildSet {
     val own = digits(memo.text)
     addAll(own)
-    // "오후 3시"와 "15시"는 같은 말이다.
+    // "오후 3시"와 "15시", "24년"과 "2024년"은 같은 말이다.
     if ("시" in memo.text || ":" in memo.text) own.mapNotNull { it.toIntOrNull() }.filter { it in 1..12 }.forEach { add("${it + 12}") }
+    own.filter { it.length == 2 }.forEach { add("20$it") }
+    own.filter { '.' in it }.forEach { addAll(asDate(it)) }
     memo.days(zone).forEach {
         add("${it.year}")
         add("${it.monthValue}")
@@ -53,105 +79,215 @@ private fun Memo.days(zone: ZoneId): List<LocalDate> {
     return (-14L..14L).map(day::plusDays) + listOf(-2L, -1, 1).map(day::plusYears) + listOf(-1L, 1).map(day::plusMonths)
 }
 
-private val MONTH_DAY = Regex("""(\d{1,2})월\s*(\d{1,2})일""")
+private val MONTH_DAY = Regex("""(?:(\d{1,2})월\s*(\d{1,2})일|\d{4}-(\d{2})-(\d{2}))""")
+private fun dates(text: String): List<Triple<Int, Int, String>> = MONTH_DAY.findAll(text).map { m ->
+    val (a, b, c, d) = m.destructured
+    Triple((a + c).toInt(), (b + d).toInt(), m.value)
+}.toList()
 
-/** 숫자는 모두 메모에 있어도 짝을 잘못 지은 날짜를 찾는다. */
-private fun wrongDates(text: String, memos: List<Memo>, zone: ZoneId): List<String> = MONTH_DAY.findAll(text).filterNot { match ->
-    val month = match.groupValues[1].toInt()
-    val day = match.groupValues[2].toInt()
-    memos.any { memo ->
-        val own = digits(memo.text)
-        val days = memo.days(zone)
-        days.any { it.monthValue == month && it.dayOfMonth == day } ||
-            "$day" in own && ("$month" in own || days.any { it.monthValue == month })
+/** 글을 확인할 때 견주어 볼 것들 */
+internal class Evidence(
+    /** AI에게 보여 준 메모 */
+    val sources: Map<Long, Memo>,
+    val zone: ZoneId,
+    val research: Research? = null,
+    sums: List<Sum> = emptyList(),
+    /** 사용자가 바로잡은 것을 옮기는 중이면, 근거가 사라질 수 있는 메모들 */
+    val correction: Set<Long>? = null,
+    shown: Collection<Document> = emptyList(),
+) {
+    private val seen = shown.joinToString("\n") { it.title + "\n" + it.content.info.joinToString("\n") { row -> row.value } + "\n" + it.content.body } + "\n" + research?.text.orEmpty()
+    private val given = sources.values.flatMapTo(HashSet()) { numbersFrom(it, zone) } + digits(seen)
+    val urls = sources.values.flatMapTo(HashSet()) { urls(it.text) } + urls(seen) + research?.sources.orEmpty().map { it.url }
+    val notes = research?.sources.orEmpty().mapTo(HashSet()) { it.name }
+
+    /** 계산이 맞지 않는 것 */
+    val wrongSums: List<String>
+    val numbers: Set<String>
+
+    init {
+        val good = HashSet<String>()
+        wrongSums = sums.mapNotNull { sum ->
+            val operands = DECIMAL.findAll(flat(sum.formula)).map { it.value }.toList()
+            val strangers = operands.filterNot { n -> n in PLAIN || n.toIntOrNull()?.let { it <= 31 } == true || digits(n).all(given::contains) }
+            val wanted = DECIMAL.find(flat(sum.number))?.value
+            val value = calculate(flat(sum.formula))
+            when {
+                wanted == null || value == null || operands.size < 2 -> "‘${sum.number}’의 계산식 “${sum.formula}”을 읽을 수 없다. 숫자와 + - * / ( )만 쓴다."
+                strangers.isNotEmpty() -> "‘${sum.number}’의 계산식에 쓴 ${strangers.joinToString()}은(는) 메모에 없는 숫자다."
+                (value - wanted.toBigDecimal()).abs() > BigDecimal.ONE.movePointLeft(wanted.substringAfter('.', "").length) * HALF ->
+                    "‘${sum.number}’은(는) 계산이 틀렸다. ${sum.formula} = ${value.round(MathContext(8)).stripTrailingZeros().toPlainString()}"
+                else -> null.also { good += digits(sum.number) }
+            }
+        }
+        numbers = given + good
     }
-}.map { it.value }.toList()
 
-/**
- * 고친 문서 하나를 검사한다.
- * @param sources AI에게 보여 준 메모
- * @param correction 사용자가 바로잡은 것을 옮기는 중이면, 근거가 사라질 수 있는 메모들
- */
-internal fun Edited.check(sources: Map<Long, Memo>, zone: ZoneId, correction: Set<Long>? = null): List<String> = buildList {
+    fun hasDate(month: Int, day: Int, text: String): Boolean = text in seen || dates(seen).any { it.first == month && it.second == day } ||
+        sources.values.any { memo ->
+            val own = digits(memo.text).let { all -> all + all.filter { '.' in it }.flatMap(::asDate) }
+            val days = memo.days(zone)
+            days.any { it.monthValue == month && it.dayOfMonth == day } ||
+                "$day" in own && ("$month" in own || days.any { it.monthValue == month })
+        }
+
+    private companion object {
+        val DECIMAL = Regex("""\d+(?:\.\d+)?""")
+        val HALF = BigDecimal("0.501")
+
+        /** 단위를 바꿀 때 쓰는 수 */
+        val PLAIN = setOf("60", "100", "365", "1000", "1024", "3600", "10000")
+    }
+}
+
+/** 더하기, 빼기, 곱하기, 나누기, 괄호만 있는 식의 값. 읽을 수 없으면 null */
+internal fun calculate(formula: String): BigDecimal? {
+    val text = formula.replace('×', '*').replace('÷', '/').replace('−', '-').filterNot(Char::isWhitespace)
+    var at = 0
+    fun fail(): Nothing = throw NumberFormatException()
+    fun sum(depth: Int): BigDecimal {
+        fun value(): BigDecimal {
+            if (text.getOrNull(at) == '(') {
+                at++
+                if (depth > 20) fail()
+                return sum(depth + 1).also { if (text.getOrNull(at++) != ')') fail() }
+            }
+            val from = at
+            while (text.getOrNull(at)?.let { it.isDigit() || it == '.' } == true) at++
+            return text.substring(from, at).toBigDecimal()
+        }
+        fun product(): BigDecimal {
+            var left = value()
+            while (text.getOrNull(at).let { it == '*' || it == '/' }) {
+                left = if (text[at++] == '*') left * value() else left.divide(value(), MathContext.DECIMAL64)
+            }
+            return left
+        }
+        var left = product()
+        while (text.getOrNull(at).let { it == '+' || it == '-' }) left = if (text[at++] == '+') left + product() else left - product()
+        return left
+    }
+    return try {
+        sum(0).takeIf { at == text.length }
+    } catch (_: ArithmeticException) {
+        null
+    } catch (_: NumberFormatException) {
+        null
+    }
+}
+
+/** 고친 문서 하나를 검사한다. */
+internal fun Edited.check(evidence: Evidence): List<String> = buildList {
     val title = after.title
     val known = before?.let(::facts).orEmpty().mapTo(HashSet()) { it.text.trim() }
-    val cited = after.memoIds.size
+    val limit = maxOf(after.memoIds.size, facts(after).size)
 
-    val strangers = after.memoIds.filter { it !in sources && it !in before?.memoIds.orEmpty() }
+    val strangers = after.memoIds.filter { it !in evidence.sources && it !in before?.memoIds.orEmpty() }
     if (strangers.isNotEmpty()) add("‘$title’: 없는 메모 ${strangers.joinToString { "[^$it]" }}를 근거로 들었다.")
+    val names = NOTE.findAll(after.content.body).map { it.groupValues[1] }.toSet() - after.notes.keys - before?.notes?.keys.orEmpty() - evidence.notes
+    if (names.isNotEmpty()) add("‘$title’: 없는 출처 ${names.joinToString { "[^$it]" }}를 적었다.")
 
-    for (fact in facts(after)) {
-        if (fact.text.trim() in known) continue
-        val shown = plain(fact.text).trim()
-        val refs = fact.refs
-        if (refs.isEmpty()) {
-            if (ABOUT.containsMatchIn(shown) && digits(shown).isEmpty()) continue
-            add("‘$title’: “$shown” 문장에 근거가 된 메모가 없다. 메모에 없는 말이면 빼라.")
-            continue
+    val new = facts(after).filterNot { it.text.trim() in known }
+    for ((section, facts) in new.groupBy { it.section }) {
+        if (facts.any { !it.sourced && !it.about }) {
+            val first = plain(facts.first { !it.sourced && !it.about }.text).trim().take(60)
+            add("‘$title’: “${after.sections[section].title.ifEmpty { "첫머리" }}” 단락의 “$first”에 근거가 없다. 메모에서 온 글이면 [^번호]를 붙이고, 아니면 뺀다.")
         }
-        val memos = refs.mapNotNull(sources::get)
-        val allowed = memos.flatMapTo(HashSet()) { numbersFrom(it, zone) }
-        val counts = COUNT.findAll(shown).map { it.groupValues[1] }.filter { n -> n.toIntOrNull()?.let { it <= cited } == true }.toSet()
-        val wrong = digits(shown) - allowed - counts
-        if (wrong.isNotEmpty()) add("‘$title’: “$shown” 문장의 ${wrong.joinToString()}은(는) 근거로 든 메모에 없는 숫자다.")
-        val dates = if (wrong.isEmpty()) wrongDates(shown, memos, zone) else emptyList()
-        if (dates.isNotEmpty()) add("‘$title’: “$shown” 문장의 날짜 ${dates.joinToString()}이 근거로 든 메모와 다르다.")
-        val links = urls(shown) - memos.flatMapTo(HashSet()) { urls(it.text) }
+    }
+    for (fact in new) {
+        val shown = plain(fact.text).trim()
+        val wrong = digits(shown) - evidence.numbers - counts(shown, limit)
+        if (wrong.isNotEmpty()) add("‘$title’: “$shown”의 ${wrong.joinToString()}은(는) 메모에 없는 숫자다. 계산한 값이면 sums에 식을 적는다.")
+        val dates = if (wrong.isEmpty()) dates(shown).filterNot { (m, d, text) -> evidence.hasDate(m, d, text) } else emptyList()
+        if (dates.isNotEmpty()) add("‘$title’: “$shown”의 날짜 ${dates.joinToString { it.third }}이 메모와 다르다.")
+        val links = urls(fact.text) - evidence.urls
         if (links.isNotEmpty()) add("‘$title’: 메모에 없는 주소 ${links.joinToString()}가 있다.")
     }
-
-    val anywhere = sources.values.flatMapTo(HashSet()) { numbersFrom(it, zone) } + before?.let { digits(it.content.info.joinToString(" ") { row -> plain(row.value) }) }.orEmpty()
     for (row in after.content.info) {
         if (row in before?.content?.info.orEmpty()) continue
         val value = plain(row.value)
-        val wrong = digits(value) - anywhere - COUNT.findAll(value).map { it.groupValues[1] }.filter { n -> n.toIntOrNull()?.let { it <= cited } == true }.toSet()
+        val wrong = digits(value) - evidence.numbers - counts(value, limit)
         if (wrong.isNotEmpty()) add("‘$title’: 정보상자의 “${row.name}: $value”에 메모에 없는 숫자가 있다.")
+        if ((urls(row.value) - evidence.urls).isNotEmpty()) add("‘$title’: 정보상자에 메모에 없는 주소가 있다.")
     }
     for (heading in after.sections.map { it.title } - before?.sections.orEmpty().map { it.title }.toSet()) {
-        val wrong = digits(heading) - anywhere - digits(title)
+        val wrong = digits(heading) - evidence.numbers - digits(title) - counts(heading, limit)
         if (wrong.isNotEmpty()) add("‘$title’: 단락 제목 “$heading”에 메모에 없는 숫자가 있다.")
     }
 
-    if (before != null) addAll(losses(before, after, correction))
+    if (before != null) addAll(losses(before, after, evidence.correction))
 }
 
 /** 이미 있던 내용을 잃었는지 */
 private fun losses(before: Document, after: Document, correction: Set<Long>?): List<String> = buildList {
     val lost = before.memoIds.toSet() - after.memoIds.toSet() - correction.orEmpty()
     if (lost.isNotEmpty()) add("‘${before.title}’: ${lost.joinToString { "[^$it]" }}에서 나온 내용이 사라졌다. 되살려라.")
-    if (correction == null) {
-        val counts = COUNT.findAll(before.bodyText()).map { it.groupValues[1] }.toSet()
-        val numbers = digits(before.bodyText()) - digits(after.bodyText() + " " + after.content.info.joinToString(" ") { it.value }) - counts
-        if (numbers.isNotEmpty()) add("‘${before.title}’: 있던 숫자 ${numbers.joinToString()}이(가) 사라졌다. 되살려라.")
-    }
-    val urls = urls(before.bodyText()) - urls(after.bodyText())
+    val numbers = lostNumbers(before, after)
+    if (correction == null && numbers.size > MAX_LOST) add("‘${before.title}’: 있던 숫자 ${numbers.joinToString()}이(가) 사라졌다. 되살려라.")
+    val names = before.notes.keys - NOTE.findAll(after.content.body.lineSequence().filterNot { it.startsWith("[^") }.joinToString("\n")).map { it.groupValues[1] }.toSet()
+    val used = NOTE.findAll(before.content.body.lineSequence().filterNot { it.startsWith("[^") }.joinToString("\n")).map { it.groupValues[1] }.toSet()
+    if ((names intersect used).isNotEmpty()) add("‘${before.title}’: 출처 ${(names intersect used).joinToString { "[^$it]" }}를 단 내용이 사라졌다. 되살려라.")
+    val urls = urls(before.content.body) - urls(after.content.body + after.content.info.joinToString("\n") { it.value })
     if (urls.isNotEmpty()) add("‘${before.title}’: 있던 주소 ${urls.joinToString()}가 사라졌다. 되살려라.")
+    if (correction == null) {
+        val left = pairs(after.bodyText() + after.content.info.joinToString("") { it.name + plain(it.value) } + after.sections.joinToString("") { it.title })
+        for (section in before.sections) {
+            val own = pairs(section.lines.filterNot { it.startsWith("[^") }.joinToString("") { plain(it) })
+            if (own.size >= 12 && own.count(left::contains) < own.size * 0.5) add("‘${before.title}’: 있던 ‘${section.title}’ 단락의 내용이 사라졌다. 되살려라.")
+        }
+    }
     if (after.content.size < before.content.size * 0.6) add("‘${before.title}’: 있던 내용을 너무 많이 줄였다.")
+}
+
+/** 이어진 두 글자의 모음. 글이 얼마나 남아 있는지 어림잡는다. */
+private fun pairs(text: String): Set<String> = text.lowercase().filter(Char::isLetterOrDigit).windowed(2).toSet()
+
+/** 합계처럼 새로 계산해 바뀔 수 있는 숫자는 조금 있을 수 있다. 그보다 많으면 내용을 잃은 것이다. */
+private const val MAX_LOST = 5
+
+/** 고치면서 사라진 숫자. 정말 없어도 되는지는 AI 검수가 본다. */
+internal fun lostNumbers(before: Document, after: Document): Set<String> {
+    fun Document.all() = bodyText() + " " + content.info.joinToString(" ") { plain(it.value) } + " " + title
+    val old = before.all()
+    return digits(old) - digits(after.all()) - COUNT.findAll(old).map { it.groupValues[1] }.toSet()
 }
 
 /** 메모의 숫자와 주소가 고친 문서 어딘가에 남아 있는지 */
 internal fun missingFrom(memo: Memo, edited: List<Edited>, zone: ZoneId): List<String> = buildList {
-    val text = edited.joinToString(" ") { it.after.title + " " + it.after.content.info.joinToString(" ") { row -> plain(row.value) } + " " + it.after.bodyText() + " " + it.after.sections.joinToString(" ") { s -> s.title } }
-    val have = digits(text)
+    val raw = edited.joinToString("\n") { it.after.content.info.joinToString("\n") { row -> row.value } + "\n" + it.after.content.body }
+    val have = digits(edited.joinToString(" ") { it.after.title + " " + it.after.content.info.joinToString(" ") { row -> row.name + " " + plain(row.value) } + " " + it.after.bodyText() })
     val day = memo.date(zone)
     val lost = digits(BULLET.replace(memo.text.replace(URL, " "), "")).filter { n ->
         val half = n.toIntOrNull()?.takeIf { it in 1..12 && ("시" in memo.text || ":" in memo.text) }?.let { "${it + 12}" }
-        n !in have && half !in have && n != "${day.year % 100}"
+        n !in have && half !in have && "20$n" !in have && !('.' in n && asDate(n).let { it.isNotEmpty() && have.containsAll(it) }) && n != "${day.year % 100}"
     }
     if (lost.isNotEmpty()) add("메모의 숫자 ${lost.joinToString()}이(가) 문서에 없다. 넣어라.")
-    val urls = urls(memo.text) - urls(text)
+    val urls = urls(memo.text) - urls(raw)
     if (urls.isNotEmpty()) add("메모의 주소 ${urls.joinToString()}가 문서에 없다. 그대로 넣어라.")
 }
 
-/** @property refs 근거가 된 메모. 문장에 없으면 같은 줄에서 뒤따르는 문장의 것 */
-internal class Fact(val text: String, val refs: List<Long>)
+/**
+ * @property sourced 같은 줄이나 같은 단락에 근거가 있다.
+ * @property about 뒤따르는 하위 단락이나 표를 소개하는 말이라 근거가 없어도 된다.
+ */
+internal class Fact(val text: String, val section: Int, val sourced: Boolean, val about: Boolean)
 
-/** 농담, 사진, 링크만 있는 줄을 뺀 문장들 */
-internal fun facts(doc: Document): List<Fact> = doc.sections.flatMap { section ->
-    section.lines.filter { photoIn(it) == null }.flatMap { line ->
-        val parts = sentences(line)
-        parts.mapIndexed { i, text -> Fact(text, parts.drop(i).firstNotNullOfOrNull { refsIn(it).ifEmpty { null } }.orEmpty()) }
-            .filterNot { isJoke(it.text) || fact(it.text).none(Char::isLetterOrDigit) || onlyLinks(it.text.trim().removePrefix("- ")) }
+/** 문서를 소개하거나 다른 단락을 안내하는 말 */
+private val ABOUT = Regex("""(목록|문서|모음|기록|다음과 같다|아래와 같다|정리한다|정리했다)(이다|다)?\.?$|^본문:|^상위 문서|^관련 문서""")
+
+/** 농담, 사진, 출처 목록, 링크만 있는 줄을 뺀 글. 표는 한 줄이 하나다. */
+internal fun facts(doc: Document): List<Fact> = doc.sections.flatMapIndexed { i, section ->
+    val lines = section.lines.zip(section.lines.kinds())
+    val sourced = lines.any { (line, kind) -> kind != LineKind.NOTE && (refsIn(line).isNotEmpty() || NOTE.containsMatchIn(line)) }
+    lines.flatMapIndexed { at, (line, kind) ->
+        when (kind) {
+            LineKind.PROSE, LineKind.QUOTE -> sentences(line)
+            LineKind.CODE, LineKind.FOLD -> listOf(line)
+            // 표의 머리줄은 이름일 뿐이다.
+            LineKind.ROW -> if (lines.getOrNull(at + 1)?.second == LineKind.DIVIDER) emptyList() else listOf(line)
+            else -> emptyList()
+        }.filterNot { isJoke(it) || fact(it).none(Char::isLetterOrDigit) || onlyLinks(it.trim().removePrefix("- ")) }
+            .map { text -> Fact(text, i, sourced, ABOUT.containsMatchIn(fact(text)) && digits(plain(text)).isEmpty()) }
     }
 }
 

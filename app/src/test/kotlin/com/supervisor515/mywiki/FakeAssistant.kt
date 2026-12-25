@@ -5,6 +5,7 @@ import com.supervisor515.mywiki.core.ai.Usage
 import com.supervisor515.mywiki.core.tidy.Found
 import com.supervisor515.mywiki.core.tidy.Prompt
 import com.supervisor515.mywiki.core.tidy.Review
+import com.supervisor515.mywiki.core.tidy.Shelved
 import com.supervisor515.mywiki.core.tidy.Shortened
 import com.supervisor515.mywiki.core.tidy.Written
 import com.supervisor515.mywiki.core.tidy.WrittenDocument
@@ -32,6 +33,8 @@ class FakeAssistant(
         synchronized(asked) { asked += prompt.name }
         gate?.await()
         val text = when (val answer = answer(prompt)) {
+            is Answer -> return answer
+            is Shelved -> Json.encodeToString(Shelved.serializer(), answer)
             is Written -> Json.encodeToString(Written.serializer(), answer)
             is Review -> Json.encodeToString(Review.serializer(), answer)
             is Found -> Json.encodeToString(Found.serializer(), answer)

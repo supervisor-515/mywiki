@@ -29,6 +29,7 @@ import com.supervisor515.mywiki.core.wiki.Wiki
 import com.supervisor515.mywiki.core.wiki.byInitial
 import com.supervisor515.mywiki.core.wiki.photoIn
 import com.supervisor515.mywiki.core.wiki.plain
+import com.supervisor515.mywiki.core.wiki.plainLine
 import com.supervisor515.mywiki.data.TidyJob
 
 @Composable
@@ -148,7 +149,7 @@ fun UncategorizedScreen() {
 }
 
 fun Document.firstWords(): String? =
-    sections.firstOrNull()?.lines?.firstOrNull { it.isNotBlank() && photoIn(it) == null }?.let { plain(it).removePrefix("- ").take(60) }
+    intro.firstOrNull()?.let { plainLine(it).take(60) }
 
 @Composable
 fun MissingScreen() {

@@ -3,6 +3,7 @@ package com.supervisor515.mywiki
 import android.content.ContentResolver
 import android.database.SQLException
 import android.net.Uri
+import android.provider.OpenableColumns
 import com.supervisor515.mywiki.core.tidy.TidyFailed
 import com.supervisor515.mywiki.core.tidy.TidyMode
 import com.supervisor515.mywiki.core.tidy.TidyTask
@@ -11,6 +12,8 @@ import com.supervisor515.mywiki.core.tidy.refsIn
 import com.supervisor515.mywiki.core.wiki.Change
 import com.supervisor515.mywiki.core.wiki.EditRefused
 import com.supervisor515.mywiki.core.wiki.MAX_DRAFT
+import com.supervisor515.mywiki.core.wiki.MAX_TEXT
+import com.supervisor515.mywiki.core.wiki.withFileName
 import com.supervisor515.mywiki.core.wiki.Memo
 import com.supervisor515.mywiki.core.wiki.Undo
 import com.supervisor515.mywiki.core.wiki.Wiki
@@ -29,8 +32,13 @@ import com.supervisor515.mywiki.data.WikiStore
 import com.supervisor515.mywiki.tidy.AssistantProblem
 import com.supervisor515.mywiki.tidy.Tidying
 import com.supervisor515.mywiki.ui.message
+import java.io.ByteArrayOutputStream
 import java.io.IOException
+import java.io.InputStream
 import java.io.OutputStream
+import java.nio.ByteBuffer
+import java.nio.charset.CharacterCodingException
+import java.nio.charset.Charset
 import java.time.ZoneId
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -151,8 +159,18 @@ class WikiModel(
 
     /** 이미 저장된 메모를 정리한다. */
     fun tidy(memoIds: List<Long>) = attempt {
-        store.queue(memoIds.map { id -> TidyJob(TidyTask(id, jobs.value[id]?.task?.mode ?: defaultMode(), jobs.value[id]?.task?.target)) })
+        store.queue(memoIds.map { id -> TidyJob(jobs.value[id]?.task ?: TidyTask(id, defaultMode())) })
         tidying.start()
+    }
+
+    /** 사용자가 시킨 것을 웹에서 찾아 [title] 문서를 채운다. 시킨 말은 메모로 남는다. */
+    fun research(title: String, question: String, onQueued: (memoId: Long) -> Unit) = attempt {
+        val text = question.trim().ifEmpty { "‘$title’ 문서에 빠져 있는 내용을 조사하기" }
+        val change = store.change(records = { change ->
+            Records(listOf(TidyJob(TidyTask(change.memos.single().id, TidyMode.AUTO, title, research = true))))
+        }) { now -> saveMemo(text, emptyList(), now).let { saved -> saved.copy(memos = saved.memos.map { it.copy(waiting = false) }) } } ?: return@attempt
+        tidying.start()
+        onQueued(change.memos.single().id)
     }
 
     /** 한도나 연결 때문에 멈춘 정리를 다시 해 본다. */
@@ -224,6 +242,10 @@ class WikiModel(
     /** 다른 앱에서 받은 글과 사진. 쓰던 글이 있으면 그 뒤에 붙인다. */
     fun receive(text: String, uris: List<Uri>, resolver: ContentResolver, onReady: () -> Unit) = attempt {
         draftState.filterNotNull().first()
+        uris.singleOrNull()?.takeIf { resolver.getType(it)?.startsWith("image/") != true }?.let {
+            open(it, resolver, onReady)
+            return@attempt
+        }
         val names = uris.mapNotNull { photos.add(resolver, it) }
         val old = draft(Draft.NEW) ?: Draft()
         val joined = listOf(old.text.trimEnd(), text.trim()).filter { it.isNotEmpty() }.joinToString("\n\n")
@@ -231,6 +253,26 @@ class WikiModel(
         setDraft(Draft.NEW, old.copy(text = joined, photos = old.photos + names))
         onReady()
         if (names.size < uris.size) message.value = Message("읽지 못한 사진이 있어요")
+    }
+
+    /** 써 둔 문서 파일을 읽어 쓰기 화면에 펼친다. 쓰던 글은 메모로 저장해 둔다. */
+    fun openFile(uri: Uri, resolver: ContentResolver, onReady: () -> Unit) = attempt { open(uri, resolver, onReady) }
+
+    private suspend fun open(uri: Uri, resolver: ContentResolver, onReady: () -> Unit) {
+        val file = withContext(Dispatchers.IO) { readText(uri, resolver) }
+        if (file == null) {
+            message.value = Message("글로 된 파일만 열 수 있어요")
+            return
+        }
+        val text = if (file.first.endsWith(".md", ignoreCase = true)) withFileName(file.first, file.second) else file.second
+        if (text.length > MAX_TEXT) throw EditRefused(EditRefused.Reason.TOO_LONG)
+        val old = draft(Draft.NEW)
+        if (old != null && !old.isBlank) {
+            finish(Draft.NEW) { now -> saveMemo(old.text, old.photos, now) }
+            message.value = Message("쓰던 글은 내 메모에 저장했어요")
+        }
+        setDraft(Draft.NEW, Draft(text))
+        onReady()
     }
 
     fun addPhotos(uris: List<Uri>, resolver: ContentResolver) = attempt {
@@ -321,4 +363,41 @@ class WikiModel(
             message.value = Message("파일을 저장하지 못했어요")
         }
     }
+}
+
+/** 파일 이름과 글. 글이 아니거나 읽을 수 없으면 null */
+private fun readText(uri: Uri, resolver: ContentResolver): Pair<String, String>? {
+    val name = try {
+        resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { if (it.moveToFirst()) it.getString(0) else null }
+    } catch (_: RuntimeException) {
+        null
+    }.orEmpty()
+    val bytes = try {
+        // 한글은 한 글자가 3바이트다. 그보다 크면 어차피 너무 길다.
+        resolver.openInputStream(uri)?.use { it.readNBytesCompat(MAX_TEXT * 4) }
+    } catch (_: IOException) {
+        null
+    } catch (_: SecurityException) {
+        null
+    } ?: return null
+    if (bytes.any { it == 0.toByte() }) return null
+    fun decode(charset: Charset) = try {
+        charset.newDecoder().decode(ByteBuffer.wrap(bytes)).toString()
+    } catch (_: CharacterCodingException) {
+        null
+    }
+    // 오래된 한글 파일은 UTF-8이 아닐 수 있다.
+    val text = decode(Charsets.UTF_8) ?: runCatching { Charset.forName("MS949") }.getOrNull()?.let(::decode)
+    return text?.takeIf { it.isNotBlank() }?.let { name.replace("-->", "") to it }
+}
+
+private fun InputStream.readNBytesCompat(limit: Int): ByteArray {
+    val out = ByteArrayOutputStream()
+    val buffer = ByteArray(16 * 1024)
+    while (out.size() <= limit) {
+        val n = read(buffer)
+        if (n < 0) break
+        out.write(buffer, 0, n)
+    }
+    return out.toByteArray()
 }

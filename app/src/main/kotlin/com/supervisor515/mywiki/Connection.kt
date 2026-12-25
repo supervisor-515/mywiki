@@ -142,7 +142,7 @@ class Connection(
     }
 
     override suspend fun ask(model: String, prompt: Prompt): Answer =
-        translate { client.ask(model, prompt.instructions, prompt.input, prompt.schema) }
+        translate { client.ask(model, prompt.instructions, prompt.input, prompt.schema, prompt.search) }
 }
 
 private suspend fun guard(onProblem: (Problem) -> Unit, block: suspend () -> Unit) {

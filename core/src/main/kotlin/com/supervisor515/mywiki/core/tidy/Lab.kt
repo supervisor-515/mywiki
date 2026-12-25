@@ -1,8 +1,10 @@
 package com.supervisor515.mywiki.core.tidy
 
-import com.supervisor515.mywiki.core.wiki.Archive
 import com.supervisor515.mywiki.core.wiki.Change
+import com.supervisor515.mywiki.core.wiki.Memo
 import com.supervisor515.mywiki.core.wiki.Wiki
+import com.supervisor515.mywiki.core.wiki.place
+import com.supervisor515.mywiki.core.wiki.readDocument
 import com.supervisor515.mywiki.core.wiki.saveMemo
 import kotlinx.serialization.Serializable
 import java.time.LocalDateTime
@@ -42,8 +44,11 @@ object Lab {
     private fun read(name: String) = Lab::class.java.getResource(name)!!.readText()
 
     val wiki: Wiki by lazy {
-        val sample = Archive.parse(read("/sample-wiki.json"))
-        Wiki() + Change(sample.documents, sample.revisions, sample.memos, sample.redirects, sample.categories)
+        read("/lab-wiki.md").split("<!-- 다음 문서 -->").foldIndexed(Wiki()) { i, wiki, text ->
+            val memo = Memo(i + 1L, now - 86_400_000L * (30 - i), text.trim())
+            val saved = wiki + Change(memos = listOf(memo))
+            saved + saved.place(memo, readDocument(memo.text, memo.id).title!!, memo.at)
+        }
     }
     val cases: List<LabCase> by lazy { lenient.decodeFromString<List<LabCase>>(read("/lab.json")) }
 
@@ -54,7 +59,7 @@ object Lab {
         val pages = done.change.documents.map { doc ->
             val old = before.byId[doc.id]?.sections.orEmpty().map { it.lines }.toSet()
             val info = doc.content.info.filter { it !in before.byId[doc.id]?.content?.info.orEmpty() }.map { "${it.name}: ${it.value}" }
-            val text = doc.sections.filter { it.lines !in old }.joinToString("\n") { "${it.number} ${it.title}\n${it.lines.joinToString("\n")}" }
+            val text = doc.sections.filter { it.lines !in old }.joinToString("\n") { "#".repeat(maxOf(it.level, 2)) + " ${it.title}\n${it.lines.joinToString("\n")}" }
             LabResult.Page(doc.title, doc.id !in before.byId, (info + text).filter(String::isNotEmpty).joinToString("\n"))
         }
         val homes = done.change.documents.filter { "[^${saved.memos.single().id}]" in it.content.body }

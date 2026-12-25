@@ -102,7 +102,7 @@ fun HomeScreen(connected: Boolean) {
                     doc.title, Modifier.fillMaxWidth().clickable(role = Role.Button) { ui.open(doc) }.screenPadding(),
                     style = type.lead, color = colors.ink,
                 )
-                doc.sections.first().lines.filter { it.isNotBlank() && photoIn(it) == null }.take(3).forEach {
+                doc.intro.forEach {
                     WikiText(it.removePrefix("- "), Modifier.screenPadding(), type.bodyCompact, colors.ink2)
                 }
             }

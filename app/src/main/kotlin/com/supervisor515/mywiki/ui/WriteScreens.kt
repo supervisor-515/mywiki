@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
@@ -58,6 +59,7 @@ fun WriteScreen(defaultMode: TidyMode) {
     val pick = rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia(20)) { uris ->
         if (uris.isNotEmpty()) model.addPhotos(uris, resolver)
     }
+    val file = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri -> uri?.let { model.openFile(it, resolver) {} } }
     Editor(
         text = draft.text,
         onChange = { model.setDraft(Draft.NEW, (model.drafts.value?.get(Draft.NEW) ?: Draft()).copy(text = it)) },
@@ -76,6 +78,10 @@ fun WriteScreen(defaultMode: TidyMode) {
             }
         },
         below = {
+            if (draft.isBlank && draft.title == null) Column(Modifier.screenPadding().padding(bottom = Space.x2)) {
+                Text("써 둔 문서가 있으면 통째로 붙여 넣어도 돼요. 글은 그대로 두고 자리만 찾아요.", style = type.support, color = colors.ink3)
+                TextAction("마크다운 파일 열기", Modifier.offset(x = -Space.x2), style = type.support) { file.launch(arrayOf("*/*")) }
+            }
             if (draft.photos.isNotEmpty()) Row(
                 Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = Space.x5, vertical = Space.x2),
                 horizontalArrangement = Arrangement.spacedBy(Space.x2),
@@ -129,7 +135,7 @@ fun EditScreen(route: Route.Edit) {
         },
         below = {
             Text(
-                "[[문서]]는 링크, ~~글~~은 취소선, [^1]은 각주예요." + if (draft.section == null) " ##로 시작하는 줄은 단락 제목이에요." else "",
+                "[[문서]]는 링크, **글**은 굵게, | 칸 | 칸 |은 표, [^1]은 각주예요." + if (draft.section == null) " ##로 시작하는 줄은 단락 제목이에요." else "",
                 Modifier.screenPadding().padding(vertical = Space.x2), style = type.meta, color = colors.ink3,
             )
         },

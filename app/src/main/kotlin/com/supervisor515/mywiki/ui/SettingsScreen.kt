@@ -116,7 +116,7 @@ private fun TidySettings(tidy: TidyPrefs, onChange: (TidyPrefs) -> Unit) {
         "정리가 끝나면 알림", if (refused) "폰 설정에서 이 앱의 알림을 허용해 주세요" else "앱을 나가 있을 때만 알려요", tidy.notify,
     ) { on -> if (on && TidyNotice.needsPermission(context)) ask.launch(Manifest.permission.POST_NOTIFICATIONS) else onChange(tidy.copy(notify = on)) }
     Column(Modifier.screenPadding()) {
-        Text("드립 수위", Modifier.padding(top = 10.dp, bottom = Space.x2), style = type.row, color = colors.ink)
+        Text("농담", Modifier.padding(top = 10.dp, bottom = Space.x2), style = type.row, color = colors.ink)
         Segments(TONES.map { it.first to it.second }, tidy.tone) { onChange(tidy.copy(tone = it)) }
         WikiText(TONES.first { it.first == tidy.tone }.third, Modifier.padding(top = Space.x3))
         Text(

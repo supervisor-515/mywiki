@@ -68,12 +68,18 @@ private fun markdown(wiki: Wiki, doc: Document, dates: Dates): String {
     }
     for (section in doc.sections) {
         if (section.level > 0) blocks += "${"#".repeat(section.level)} ${section.title}"
-        var inList = false
-        for (line in section.lines.filter { it.isNotBlank() }) {
-            val item = line.startsWith("- ")
+        // 문단 사이는 한 줄 띄우고 목록, 표, 코드는 붙여 쓴다.
+        var before: String? = null
+        section.lines.zip(section.lines.kinds()).filter { it.second != LineKind.BLANK || before == "code" }.forEach { (line, kind) ->
+            val group = when (kind) {
+                LineKind.ROW, LineKind.DIVIDER -> "table"
+                LineKind.CODE, LineKind.FENCE -> "code"
+                LineKind.QUOTE, LineKind.NOTE, LineKind.FOLD -> kind.name
+                else -> if (Regex("""^\s*([-*+]|\d{1,3}[.)])\s.*""").matches(line)) "list" else null
+            }
             val text = line.replace("](photo:", "](../사진/")
-            if (item && inList) blocks[blocks.lastIndex] += "\n$text" else blocks += text
-            inList = item
+            if (group != null && group == before) blocks[blocks.lastIndex] += "\n$text" else blocks += text
+            before = group
         }
     }
     blocks += doc.memoIds.mapNotNull(wiki.memoById::get).joinToString("\n") { memo ->

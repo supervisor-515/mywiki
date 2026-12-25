@@ -56,12 +56,16 @@ import com.supervisor515.mywiki.TidyPrefs
 import com.supervisor515.mywiki.core.tidy.TidyMode
 import com.supervisor515.mywiki.core.tidy.Tone
 import com.supervisor515.mywiki.core.tidy.withoutJokes
+import com.supervisor515.mywiki.core.wiki.Block
+import com.supervisor515.mywiki.core.wiki.LineKind
+import com.supervisor515.mywiki.core.wiki.kinds
 import com.supervisor515.mywiki.core.wiki.Memo
 import com.supervisor515.mywiki.core.wiki.Section
 import com.supervisor515.mywiki.core.wiki.Wiki
 import com.supervisor515.mywiki.core.wiki.isJoke
 import com.supervisor515.mywiki.core.wiki.photoIn
 import com.supervisor515.mywiki.core.wiki.plain
+import com.supervisor515.mywiki.core.wiki.plainLine
 import com.supervisor515.mywiki.core.wiki.sentences
 import com.supervisor515.mywiki.data.Draft
 import com.supervisor515.mywiki.data.RevisionHead
@@ -69,11 +73,11 @@ import com.supervisor515.mywiki.data.TidyJob
 import com.supervisor515.mywiki.tidy.Hold
 import com.supervisor515.mywiki.tidy.TidyStatus
 
-private val STEPS = listOf("알맞은 문서를 찾는 중", "글을 다듬는 중", "메모와 다른 내용이 없는지 확인하는 중")
+private val STEPS = listOf("알맞은 문서를 찾는 중", "문서를 쓰는 중", "메모와 다른 내용이 없는지 확인하는 중")
 
 val MODES = listOf(
-    Triple(TidyMode.AUTO, "알아서", "설정한 드립 수위에 맞춰 다듬어요"),
-    Triple(TidyMode.SERIOUS, "진지하게", "농담 없이 다듬어요"),
+    Triple(TidyMode.AUTO, "알아서", "글과 표로 엮어서 문서를 고쳐요"),
+    Triple(TidyMode.SERIOUS, "진지하게", "농담을 켜 두었어도 넣지 않아요"),
     Triple(TidyMode.SPELL, "맞춤법만", "문장은 그대로 두고 맞춤법만 고쳐요"),
     Triple(TidyMode.RAW, "원문 그대로", "알맞은 문서에 넣기만 해요"),
 )
@@ -81,9 +85,9 @@ val MODES = listOf(
 fun TidyMode.label() = MODES.first { it.first == this }.second
 
 val TONES = listOf(
-    Triple(Tone.MILD, "순한맛", "쌀뜨물을 넣으면 국물이 진해진다."),
-    Triple(Tone.NORMAL, "기본", "쌀뜨물을 넣으면 국물이 진해진다. ~~버리려던 물의 화려한 복귀~~"),
-    Triple(Tone.SPICY, "매운맛", "쌀뜨물을 넣으면 국물이 진해진다. ~~버리려던 물의 화려한 복귀~~ ~~하수구는 이 소식을 접하고 말을 아꼈다~~"),
+    Triple(Tone.MILD, "넣지 않기", "쌀뜨물을 넣으면 국물이 진해진다."),
+    Triple(Tone.NORMAL, "조금", "쌀뜨물을 넣으면 국물이 진해진다. ~~버리려던 물의 화려한 복귀~~"),
+    Triple(Tone.SPICY, "많이", "쌀뜨물을 넣으면 국물이 진해진다. ~~버리려던 물의 화려한 복귀~~ ~~하수구는 이 소식을 접하고 말을 아꼈다~~"),
 )
 
 /** 정리한 결과를 한 줄로 */
@@ -93,6 +97,8 @@ fun TidyJob.headline(wiki: Wiki): String {
     val title = first?.let { wiki.byId[it.docId]?.title }
     return when {
         report == null -> "메모를 정리하지 못했어요"
+        first == null && task.research -> "조사했지만 문서는 고치지 않았어요"
+        task.research && !report.undone -> if (first?.fresh == true) "조사해서 ‘$title’ 문서를 만들었어요" else "조사한 내용으로 ‘$title’ 문서를 채웠어요"
         report.undone -> "되돌렸어요"
         first == null && task.wrong != null -> "다른 문서에는 고칠 곳이 없었어요"
         first == null -> "문서에 넣지 않았어요"
@@ -162,20 +168,21 @@ fun SavedScreen(memoId: Long) {
                     Lead(if (memo.waiting) "아직 문서에 넣지 않았어요." else "문서에 넣었어요.")
                 }
                 TidyJob.State.QUEUED -> if (status.memoId == memoId) {
-                    Title("메모를 정리하고 있어요")
-                    Steps(status.step.ordinal)
+                    Title(if (job.task.research) "‘${job.task.target}’ 문서를 조사하고 있어요" else "메모를 정리하고 있어요")
+                    Steps(status.step.ordinal, job.task.research)
                 } else {
                     Title("메모를 저장했어요")
                     Lead(status.hold.reason())
                 }
                 TidyJob.State.FAILED -> {
-                    Title("메모를 정리하지 못했어요")
-                    Lead("메모는 쓴 그대로 있어요. 다시 해도 안 되면 아래 코드를 알려 주세요.")
+                    Title(if (job.task.research) "조사하지 못했어요" else "메모를 정리하지 못했어요")
+                    Lead(if (job.problem == "no_sources") "출처가 있는 내용을 찾지 못했어요. 문서는 그대로예요. 조사할 것을 더 자세히 적어 보세요." else if (job.task.research) "문서는 그대로예요. 다시 해도 안 되면 아래 코드를 알려 주세요." else "메모는 쓴 그대로 있어요. 다시 해도 안 되면 아래 코드를 알려 주세요.")
                     job.problem?.let { Text(it, Modifier.screenPadding(), style = type.meta, color = colors.ink3) }
                 }
                 TidyJob.State.DONE -> {
                     Title(job.headline(ui.wiki))
                     if (job.report?.asWritten == true && !job.report.undone) Lead("다듬은 글이 메모와 달라질 수 있어서, 쓴 그대로 넣었어요.")
+                    if (job.task.research && job.report?.problems.orEmpty().isNotEmpty()) Lead("출처로 확인되지 않는 내용이 섞여서 반영하지 않았어요.")
                 }
             }
             MemoBox(memo, Modifier.screenPadding().padding(top = Space.x4, bottom = Space.x2))
@@ -195,7 +202,7 @@ private fun Lead(text: String) =
     Text(text, Modifier.screenPadding().padding(top = Space.x2), style = type.row, color = colors.ink2)
 
 @Composable
-private fun Steps(now: Int) = Column(Modifier.screenPadding().padding(top = Space.x3)) {
+private fun Steps(now: Int, research: Boolean) = Column(Modifier.screenPadding().padding(top = Space.x3)) {
     STEPS.forEachIndexed { i, step ->
         Row(
             Modifier.heightIn(min = 34.dp).semantics(mergeDescendants = true) { stateDescription = if (i < now) "끝남" else if (i == now) "하는 중" else "기다림" },
@@ -205,7 +212,7 @@ private fun Steps(now: Int) = Column(Modifier.screenPadding().padding(top = Spac
                 if (i < now) WikiIcon(R.drawable.ic_check, colors.accent, Modifier.size(18.dp))
                 else Box(Modifier.size(8.dp).background(if (i == now) colors.accent else colors.line, CircleShape))
             }
-            Text(step, style = if (i == now) type.item else type.row, color = if (i == now) colors.ink else colors.ink3)
+            Text(if (research && i == 0) "웹에서 찾는 중" else step, style = if (i == now) type.item else type.row, color = if (i == now) colors.ink else colors.ink3)
         }
     }
 }
@@ -261,6 +268,8 @@ private fun SavedFoot(memo: Memo, job: TidyJob?, status: TidyStatus, home: () ->
                     WikiButton("연결하기", Modifier.weight(1f)) { ui.nav.root(Tab.SETTINGS) }
                 queued && status.hold != null -> WikiButton("다시 시도", Modifier.weight(1f), onClick = model::retryTidying)
                 queued -> {}
+                job?.task?.research == true && report?.live.orEmpty().isEmpty() ->
+                    WikiButton("다시 조사하기", Modifier.weight(1f)) { model.tidy(listOf(memo.id)) }
                 memo.waiting -> {
                     WikiButton("문서에 넣기", Modifier.weight(1f)) { ui.nav.open(Sheet.Place(memo.id)) }
                     WikiButton(if (job == null) "정리하기" else "다시 정리하기", Modifier.weight(1f)) { model.tidy(listOf(memo.id)) }
@@ -332,6 +341,11 @@ fun ModeSheet(default: TidyMode) {
     }
 }
 
+/** 고칠 수 있는 문장과 표의 줄 */
+private fun Section.said(): List<String> = lines.zip(lines.kinds())
+    .filter { (_, kind) -> kind == LineKind.PROSE || kind == LineKind.QUOTE || kind == LineKind.ROW }
+    .flatMap { sentences(it.first) }.filter { plainLine(it).isNotEmpty() }
+
 /** 단락 하나를 다듬는 여러 방법 */
 @Composable
 fun SectionSheet(docId: Long, index: Int) {
@@ -340,15 +354,15 @@ fun SectionSheet(docId: Long, index: Int) {
     val doc = ui.wiki.byId[docId] ?: return
     val section = doc.sections.getOrNull(index) ?: return
     var shortening by remember { mutableStateOf(false) }
-    val parts = section.lines.filter { photoIn(it) == null }.flatMap(::sentences).filter { it.isNotBlank() }
+    val parts = section.said()
     SheetTitle("${section.number} ${section.title}")
     ListRow("직접 고치기") {
         ui.model.startEditing(docId, index)
         nav.open(Route.Edit(docId))
     }
     if (parts.any { !isJoke(it) }) ListRow("사실이 틀려요", sub = "맞는 내용을 적으면 근거로 남겨요") { nav.open(Sheet.Fact(docId, index)) }
-    if (parts.any(::isJoke)) ListRow("드립 빼기") {
-        ui.model.change("드립을 뺐어요", { nav.open(null) }) { now -> withoutJokes(docId, index, now) }
+    if (parts.any(::isJoke)) ListRow("농담 빼기") {
+        ui.model.change("농담을 뺐어요", { nav.open(null) }) { now -> withoutJokes(docId, index, now) }
     }
     if (ui.model.tidying.connected && parts.count { !isJoke(it) } > 1) {
         ListRow(if (shortening) "줄이는 중" else "짧게 줄이기", sub = "사실은 그대로 두고 문장만 줄여요") {
@@ -368,21 +382,26 @@ fun FactSheet(docId: Long, index: Int) {
     val ui = ui
     val doc = ui.wiki.byId[docId] ?: return
     val section = doc.sections.getOrNull(index) ?: return
-    val facts = section.lines.filter { photoIn(it) == null }.flatMap(::sentences).filter { it.isNotBlank() && !isJoke(it) }
+    val facts = section.said().filterNot(::isJoke)
     var chosen by rememberSaveable { mutableIntStateOf(0) }
     val field = rememberTextFieldState()
     val right = field.text.toString()
     SheetTitle("어디가 틀렸나요?")
-    Options(facts.mapIndexed { i, text -> Triple(i, plain(text).removePrefix("- ").trim(), "") }, chosen) { chosen = it }
+    Options(facts.mapIndexed { i, text -> Triple(i, plainLine(text), "") }, chosen) { chosen = it }
     WikiField(field, "맞는 내용", "맞는 내용을 적어 주세요", Modifier.screenPadding().padding(top = Space.x3), lines = TextFieldLineLimits.MultiLine(1, 4))
     SheetButton("바로잡기", enabled = right.isNotBlank() && chosen in facts.indices) {
         ui.model.correct(docId, index, facts[chosen], right) { ui.nav.open(null) }
     }
 }
 
+private val EXAMPLE = Block.Table(
+    listOf("날짜", "거리", "시간", "1km당"), listOf(listOf("12월 3일", "3km", "21분", "7분"), listOf("12월 6일", "5km", "32분", "6분 24초")),
+    listOf(false, true, true, true),
+)
+
 /** 처음 켰을 때 한 번만 보여 준다. */
 @Composable
-fun Welcome(tidy: TidyPrefs, actions: Actions) {
+fun Welcome(actions: Actions) {
     val nav = ui.nav
     var page by rememberSaveable { mutableIntStateOf(0) }
     BackHandler(enabled = page > 0) { page-- }
@@ -391,9 +410,9 @@ fun Welcome(tidy: TidyPrefs, actions: Actions) {
             when (page) {
                 0 -> {
                     Title("대충 적으면\n위키가 됩니다")
-                    Lead("메모를 알맞은 문서에 넣고, 읽기 좋게 다듬어요.")
+                    Lead("메모를 알맞은 문서에 넣고, 앞선 기록과 엮어 글과 표로 정리해요.")
                     Text(
-                        "쌀뜨물 넣으니까 국물 진해짐",
+                        "오늘 하천길 5km 32분. 저번보다 덜 힘듦",
                         Modifier.screenPadding().padding(top = Space.x5).fillMaxWidth().background(colors.fill, Corner).padding(Space.x4),
                         style = type.bodyCompact, color = colors.ink,
                     )
@@ -401,19 +420,14 @@ fun Welcome(tidy: TidyPrefs, actions: Actions) {
                     Column(Modifier.screenPadding().fillMaxWidth().border(1.dp, colors.line, Corner).padding(Space.x4)) {
                         Text(
                             buildAnnotatedString {
-                                withStyle(SpanStyle(colors.accent)) { append("2.1.") }
-                                append(" 국물")
+                                withStyle(SpanStyle(colors.accent)) { append("2.") }
+                                append(" 달린 기록")
                             },
                             Modifier.padding(bottom = Space.x1), style = type.subsection, color = colors.ink,
                         )
-                        WikiText("쌀뜨물을 넣으면 국물이 진해진다. ~~버리려던 물의 화려한 복귀~~")
+                        WikiText("두 번 달렸다. 거리는 3km에서 **5km**로 늘었고, 더 길었는데도 덜 힘들었다.", style = type.bodyCompact)
+                        BlockView(EXAMPLE, null)
                     }
-                }
-                1 -> {
-                    Title("농담은 얼마나\n넣을까요?")
-                    Spacer(Modifier.height(Space.x4))
-                    Options(TONES, tidy.tone) { actions.setTidy(tidy.copy(tone = it)) }
-                    Quiet("설정에서 언제든 바꿀 수 있어요.")
                 }
                 else -> {
                     Title("ChatGPT를 연결하면\n메모를 정리해요")
@@ -422,7 +436,7 @@ fun Welcome(tidy: TidyPrefs, actions: Actions) {
             }
         }
         Column(Modifier.padding(horizontal = Space.x5).padding(bottom = Space.x4), verticalArrangement = Arrangement.spacedBy(Space.x1)) {
-            if (page < 2) WikiButton("다음", Modifier.fillMaxWidth(), primary = true) { page++ }
+            if (page < 1) WikiButton("다음", Modifier.fillMaxWidth(), primary = true) { page++ }
             else {
                 ChatGptButton({
                     // 로그인이 어떻게 되고 있는지는 설정에서 볼 수 있다.

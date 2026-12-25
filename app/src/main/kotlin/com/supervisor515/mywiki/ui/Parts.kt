@@ -40,6 +40,8 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
@@ -377,7 +379,13 @@ fun rememberDraftField(text: String, onChange: (String) -> Unit): TextFieldState
 @Composable
 fun MemoBox(memo: Memo, modifier: Modifier = Modifier) {
     Column(modifier.fillMaxWidth().background(colors.fill, Corner).padding(horizontal = Space.x4, vertical = 13.dp)) {
-        if (memo.text.isNotBlank()) SelectionContainer { Text(memo.text, style = type.bodyCompact, color = colors.ink) }
+        // 통째로 올린 긴 글은 앞부분만 보여 준다.
+        val long = memo.text.length > 1_500
+        var whole by rememberSaveable(memo.id) { mutableStateOf(false) }
+        if (memo.text.isNotBlank()) SelectionContainer {
+            Text(if (long && !whole) memo.text.take(1_000).trimEnd() + "…" else memo.text, style = type.bodyCompact, color = colors.ink)
+        }
+        if (long) TextAction(if (whole) "접기" else "%,d자 모두 보기".format(memo.text.length), style = type.support) { whole = !whole }
         memo.photos.forEach { Photo(it, Modifier.padding(top = Space.x2)) }
     }
 }

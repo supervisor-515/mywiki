@@ -25,7 +25,11 @@ data class Usage(val input: Int, val cachedInput: Int, val output: Int, val reas
     val total: Int get() = input + output
 }
 
-data class Answer(val text: String, val usage: Usage?)
+/** @property links 웹 검색으로 답했을 때, 글의 어디가 어느 주소에서 왔는지 */
+data class Answer(val text: String, val usage: Usage?, val links: List<WebLink> = emptyList())
+
+/** @property end 출처를 붙일 자리 */
+data class WebLink(val end: Int, val title: String, val url: String)
 
 enum class AiFailure {
     /** 사용 한도. 언제 풀리는지는 알 수 없으므로 추측해서 보여 주지 않는다. */
@@ -71,6 +75,7 @@ class ChatGptClient(
 
     /**
      * @param schema 있으면 답을 이 JSON 형식에 맞추게 한다. 모델이 이 기능을 받지 않으면 형식 없이 다시 보낸다.
+     * @param search 웹 검색을 쓰게 한다.
      * @param onText 지금까지 받은 전체 글. 통신 스레드에서 불린다.
      * @return `response.completed`까지 받은 온전한 답변. 중간에 끊기면 예외를 던진다.
      */
@@ -79,10 +84,11 @@ class ChatGptClient(
         instructions: String,
         input: String,
         schema: JsonObject? = null,
+        search: Boolean = false,
         onText: (String) -> Unit = {},
     ): Answer {
         suspend fun send(schema: JsonObject?): Answer {
-            val body = request(model, instructions, input, schema).toString().toRequestBody("application/json".toMediaType())
+            val body = request(model, instructions, input, schema, search).toString().toRequestBody("application/json".toMediaType())
             return authorized("responses", { post(body) }) { readStream(it, onText) }
         }
         return try {
@@ -93,7 +99,7 @@ class ChatGptClient(
         }
     }
 
-    private fun request(model: String, instructions: String, input: String, schema: JsonObject?) = buildJsonObject {
+    private fun request(model: String, instructions: String, input: String, schema: JsonObject?, search: Boolean) = buildJsonObject {
         put("model", model)
         put("instructions", if (schema == null) instructions else "$instructions\n\n답은 정해진 JSON 형식으로만 쓴다.\n$schema")
         putJsonArray("input") {
@@ -110,6 +116,7 @@ class ChatGptClient(
                 put("schema", schema)
             }
         }
+        if (search) putJsonArray("tools") { addJsonObject { put("type", "web_search") } }
         put("store", false)
         put("stream", true)
     }
@@ -118,6 +125,10 @@ class ChatGptClient(
         val text = StringBuilder()
         val source = response.body.source()
         val data = StringBuilder()
+        val links = ArrayList<WebLink>()
+        // 출처의 자리는 글 조각마다 따로 센다.
+        val starts = HashMap<String, Int>()
+        fun JsonObject.part() = str("item_id") + "/" + str("content_index")
         while (true) {
             val line = source.readUtf8Line()
             if (line != null && line.startsWith("data:")) {
@@ -128,11 +139,16 @@ class ChatGptClient(
                 val event = parseObject(data.toString())
                 data.clear()
                 when (event?.str("type")) {
+                    "response.output_text.annotation.added" -> event.obj("annotation")?.takeIf { it.str("type") == "url_citation" }?.let { a ->
+                        val end = (starts[event.part()] ?: 0) + (a.str("end_index")?.toIntOrNull() ?: 0)
+                        a.str("url")?.let { links += WebLink(end, a.str("title").orEmpty(), it) }
+                    }
                     "response.output_text.delta" -> {
+                        starts.putIfAbsent(event.part(), text.length)
                         text.append(event.str("delta").orEmpty())
                         onText(text.toString())
                     }
-                    "response.completed" -> return Answer(text.toString(), event.usage())
+                    "response.completed" -> return Answer(text.toString(), event.usage(), links)
                     "response.incomplete" -> throw AiException(
                         AiFailure.INCOMPLETE,
                         event.obj("response")?.obj("incomplete_details")?.str("reason") ?: "incomplete",

@@ -28,6 +28,15 @@ import com.github.takahirom.roborazzi.ExperimentalRoborazziApi
 import com.github.takahirom.roborazzi.RoborazziOptions
 import com.github.takahirom.roborazzi.captureScreenRoboImage
 import com.supervisor515.mywiki.core.SampleWiki
+import com.supervisor515.mywiki.core.ai.Answer
+import com.supervisor515.mywiki.core.ai.WebLink
+import com.supervisor515.mywiki.core.tidy.Lab
+import com.supervisor515.mywiki.core.tidy.Shelved
+import com.supervisor515.mywiki.core.tidy.WrittenDocument
+import com.supervisor515.mywiki.core.tidy.WrittenSection
+import com.supervisor515.mywiki.core.wiki.place
+import com.supervisor515.mywiki.data.Draft
+import androidx.compose.ui.test.swipeUp
 import com.supervisor515.mywiki.core.tidy.Found
 import com.supervisor515.mywiki.core.tidy.Review
 import com.supervisor515.mywiki.core.tidy.Shortened
@@ -37,7 +46,6 @@ import com.supervisor515.mywiki.core.tidy.Written
 import com.supervisor515.mywiki.core.wiki.edit
 import com.supervisor515.mywiki.core.wiki.editable
 import com.supervisor515.mywiki.core.wiki.saveMemo
-import com.supervisor515.mywiki.data.Draft
 import com.supervisor515.mywiki.data.Photos
 import com.supervisor515.mywiki.data.WikiDatabase
 import com.supervisor515.mywiki.data.WikiStore
@@ -188,6 +196,132 @@ class WikiScreenTest {
     @Test fun more() = shoot("sheet_more", Route.Doc(1), "문서 지우기", Sheet.More(1))
     @Test fun memoSource() = shoot("sheet_memo", Route.Doc(1), "쓰인 문서", Sheet.MemoSource(2))
     @Test fun categorySheet() = shoot("sheet_categories", Route.Doc(1), "새 분류 이름", Sheet.Categories(1))
+
+    /** 지어낸 무거운 문서들. 표, 그래프, 할 일, 하위 단락이 있다. */
+    private fun startHeavy(title: String, sheet: Sheet? = null, extra: String? = null) {
+        start(Route.NoDoc(title), sheet, sample = false) {
+            for (doc in Lab.wiki.documents) change { now ->
+                val memo = saveMemo(Lab.wiki.memoById.getValue(doc.memoIds.single()).text, emptyList(), now).memos.single()
+                place(memo, doc.title, now)
+            }
+            if (extra != null) change { now -> place(saveMemo(extra, emptyList(), now).memos.single(), title, now) }
+        }
+    }
+
+    @Test fun heavy() {
+        startHeavy("달리기")
+        see("월별 기록")
+        shot("doc_heavy")
+        scrollTo(hasText("2. 월별 기록"))
+        compose.onNode(hasScrollToNodeAction()).performTouchInput { swipeUp(centerY + 200f, centerY - 300f) }
+        shot("doc_heavy_table")
+    }
+
+    @Test @Config(qualifiers = "+night") fun heavyDark() {
+        startHeavy("오사카 여행 계획")
+        see("개요")
+        scrollTo(hasText("4. 숙소 후보"))
+        shot("doc_heavy_dark")
+    }
+
+    @Test @Config(qualifiers = "ko-rKR-w360dp-h780dp-xhdpi", fontScale = 2f) fun heavyLarge() {
+        startHeavy("커피 원두 기록")
+        see("커피 원두 기록")
+        scrollTo(hasText("2. 비교"))
+        shot("doc_heavy_large")
+    }
+
+    /** 문법을 모두 쓴 문서 */
+    @Test fun everyBlock() {
+        startHeavy(
+            "모두",
+            extra = """
+                # 모두
+                ## 글
+                **굵게**, *기울임*, `2026-12-24`, ~~지움~~, [바깥 링크](https://example.com/a), https://example.com/b 그리고 [[달리기]].[^spec]
+                > 안내문이다. **중요**하다.
+                > 둘째 줄이다.
+                - 하나
+                  - 둘
+                1. 첫째
+                - [ ] 할 일
+                - [x] 끝낸 일
+                <details><summary>접힌 이력</summary>
+
+                - 숨은 글
+                </details>
+                #### 작은 단락
+                | 제목 | |
+                |---|---|
+                | 여러 줄 | 첫 줄<br>둘째 줄 |
+
+                [^spec]: [설명서](https://example.com/spec), 확인일 2026-12-01
+            """.trimIndent(),
+        )
+        see("안내문이다. 중요하다.")
+        shot("doc_blocks")
+        assertTrue(compose.onAllNodesWithText("숨은 글").fetchSemanticsNodes().isEmpty())
+        scrollTo(hasText("접힌 이력"))
+        click("접힌 이력")
+        see("숨은 글")
+        scrollTo(hasText("설명서", substring = true))
+        see("확인일 2026-12-01")
+    }
+
+    @Test fun researchFillsTheDocument() {
+        ai.answer = { prompt ->
+            when (prompt.name) {
+                "research" -> Answer("구름 3의 무게는 270g이다.", null, listOf(WebLink(15, "제조사", "https://example.com/cloud3")))
+                "review" -> Review()
+                else -> Written(listOf(WrittenDocument("운동화", "공식 무게 추가", sections = listOf(WrittenSection(heading = "공식 사양", text = "제조사는 구름 3의 무게를 270g으로 적었다.[^웹8-1]")))))
+            }
+        }
+        startHeavy("운동화")
+        see("개요")
+        nav.open(Sheet.More(wiki.find("운동화")!!.id))
+        click("조사해서 채우기")
+        see("비워 두면 빠진 내용을 알아서 찾아요")
+        shot("sheet_research")
+        click("조사하기")
+        see("조사한 내용으로 ‘운동화’ 문서를 채웠어요")
+        see("공식 무게 추가")
+        shot("result_research")
+        assertEquals(mapOf("웹8-1" to "[제조사](https://example.com/cloud3), 확인일 2026-12-24"), wiki.find("운동화")!!.notes)
+        assertTrue(wiki.waiting.isEmpty())
+        click("되돌리기")
+        until { "270g" !in wiki.find("운동화")!!.content.body }
+        see("다시 조사하기")
+        assertTrue("시킨 말은 문서에 넣을 메모가 아니다", wiki.waiting.isEmpty())
+    }
+
+    @Test fun researchWithoutSourcesChangesNothing() {
+        ai.answer = { if (it.name == "research") "아마 270g일 것이다." else error(it.name) }
+        startHeavy("운동화")
+        see("개요")
+        val before = wiki.find("운동화")
+        nav.open(Sheet.Research("운동화"))
+        click("조사하기")
+        see("출처가 있는 내용을 찾지 못했어요")
+        assertEquals(before, wiki.find("운동화"))
+        click("다시 조사하기")
+        see("출처가 있는 내용을 찾지 못했어요")
+    }
+
+    @Test fun wholeDocumentIsKept() {
+        ai.answer = { if (it.name == "shelve") Shelved(aliases = listOf("shoe-list")) else error(it.name) }
+        start(Route.Write)
+        val text = "# 새 문서\n\n| 항목 | 내용 |\n|---|---|\n| 값 | 1,234원 |\n\n## 개요\n그대로 둔다.\n\n## 표\n| 가 | 나 |\n|---|---:|\n| 1 | 2 |"
+        val file = File(context.filesDir, "new-doc.md").apply { writeText(text) }
+        see("마크다운 파일 열기")
+        shot("write_empty")
+        model.openFile(android.net.Uri.fromFile(file), context.contentResolver) {}
+        until { model.drafts.value!![Draft.NEW]?.text?.contains("그대로 둔다.") == true }
+        click("완료")
+        see("‘새 문서’ 문서를 만들었어요")
+        val doc = wiki.find("shoe-list")!!
+        assertEquals("새 문서", doc.title)
+        assertEquals("## 개요\n그대로 둔다.[^13]\n## 표\n| 가 | 나 |\n|---|---:|\n| 1 | 2 |", doc.content.body)
+    }
 
     @Test fun search() {
         start(Route.Root(Tab.SEARCH))
@@ -350,7 +484,7 @@ class WikiScreenTest {
         until { model.tidying.status.value.step == TidyStep.WRITE }
         shot("tidying")
         click("대문으로 가기")
-        see("글을 다듬는 중")
+        see("문서를 쓰는 중")
         see("문서를 새로 만듦")
         shot("home_tidying")
         ai.gate!!.complete(Unit)
@@ -429,7 +563,7 @@ class WikiScreenTest {
         start(Route.Doc(1), Sheet.Section(1, 3))
         see("짧게 줄이기")
         shot("sheet_section")
-        click("드립 빼기")
+        click("농담 빼기")
         until { "참치는 잘못이 없다" !in wiki.byId.getValue(1).content.body }
         nav.open(Sheet.Section(1, 3))
         click("짧게 줄이기")

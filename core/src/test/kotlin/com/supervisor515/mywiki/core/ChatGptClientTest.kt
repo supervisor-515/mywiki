@@ -5,6 +5,7 @@ import com.supervisor515.mywiki.core.ai.AiFailure
 import com.supervisor515.mywiki.core.ai.ChatGptClient
 import com.supervisor515.mywiki.core.ai.Model
 import com.supervisor515.mywiki.core.ai.Usage
+import com.supervisor515.mywiki.core.ai.WebLink
 import com.supervisor515.mywiki.core.auth.ChatGptAuth
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.cancelAndJoin
@@ -66,6 +67,23 @@ class ChatGptClientTest {
         assertEquals("김치찌개는 맛있다", answer.text)
         assertEquals(listOf("김치찌개", "김치찌개는 맛있다"), seen)
         assertEquals(Usage(input = 120, cachedInput = 20, output = 80, reasoning = 30), answer.usage)
+    }
+
+    @Test fun `웹 검색을 시키면 어느 주소에서 온 말인지 함께 받는다`() = runBlocking {
+        fun delta(item: String, text: String) = """{"type":"response.output_text.delta","item_id":"$item","content_index":0,"delta":"$text"}"""
+        fun link(item: String, end: Int, url: String) = """{"type":"response.output_text.annotation.added","item_id":"$item","content_index":0,"annotation":{"type":"url_citation","start_index":0,"end_index":$end,"url":"$url","title":"제목"}}"""
+        server.responses = {
+            FakeOpenAi.stream(
+                """{"type":"response.web_search_call.completed"}""", delta("a", "찾아볼게요."), delta("b", "무게는 270g이다."),
+                link("b", 10, "https://a.com/x"), """{"type":"response.output_text.annotation.added","annotation":{"type":"file_citation"}}""", FakeOpenAi.completed(""),
+            )
+        }
+        val answer = client.ask("fast", "규칙", "질문", search = true)
+        assertEquals("찾아볼게요.무게는 270g이다.", answer.text)
+        assertEquals(listOf(WebLink(16, "제목", "https://a.com/x")), answer.links)
+        assertTrue("\"tools\":[{\"type\":\"web_search\"}]" in server.responseBodies.single())
+        client.ask("fast", "규칙", "질문")
+        assertFalse("시키지 않으면 웹을 찾지 않는다", "web_search" in server.responseBodies.last())
     }
 
     @Test fun `답의 형식을 정하고 받아 주지 않으면 형식 없이 다시 보낸다`() = runBlocking {
