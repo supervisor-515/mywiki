@@ -218,7 +218,7 @@ private fun InfoBox(doc: Document, marked: Set<String>) {
                 val changed = "$name: ${plain(value)}" in marked
                 WikiText(
                     value, style = type.chip, refs = doc.memoIds,
-                    modifier = if (changed) Modifier.background(colors.mark) else Modifier,
+                    modifier = if (changed) Modifier.background(colors.mark).semantics { stateDescription = "바뀜" } else Modifier,
                 )
             }
         }

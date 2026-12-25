@@ -28,9 +28,9 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
-import org.junit.After
 import org.junit.Rule
 import org.junit.Test
+import org.junit.rules.ExternalResource
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
@@ -43,18 +43,20 @@ private const val PHONE = "ko-rKR-w390dp-h844dp-xhdpi"
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 @Config(qualifiers = PHONE)
 class ScreenshotTest {
-    @get:Rule val compose = createComposeRule()
+    /** 화면이 아직 읽고 있을 수 있으므로 화면이 닫힌 뒤에 데이터베이스를 닫는다. */
+    @get:Rule(order = 0) val closing = object : ExternalResource() {
+        override fun after() {
+            scope.cancel()
+            database.close()
+        }
+    }
+    @get:Rule(order = 1) val compose = createComposeRule()
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val context = ApplicationProvider.getApplicationContext<Context>()
     private val database = openWikiDatabase(context, "settings.db")
     private val store = WikiStore(database.dao())
     private val model = WikiModel(store, Photos(context.filesDir), Tidying(store, FakeAssistant(), scope), scope)
-
-    @After fun close() {
-        scope.cancel()
-        database.close()
-    }
 
     private val signedOut = ConnectionState(account = AccountState.SignedOut(null, registered = false))
     private val signedIn = ConnectionState(

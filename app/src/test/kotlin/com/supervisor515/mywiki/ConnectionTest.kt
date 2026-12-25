@@ -99,7 +99,7 @@ class ConnectionTest {
         connection.signIn()
         connection.until { it.signIn == SignInStatus.Waiting }
         assertEquals(SignInStatus.Reason.TIMEOUT, connection.failure().reason)
-        assertEquals("alive=false", events.last())
+        withTimeout(5_000) { while (events.last() != "alive=false") kotlinx.coroutines.delay(10) }
     }
 
     @Test fun `기다리다가 취소하면 처음 상태로 돌아간다`() = runBlocking {

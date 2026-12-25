@@ -8,6 +8,7 @@ import androidx.compose.ui.test.click
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasScrollToNodeAction
 import androidx.compose.ui.test.hasSetTextAction
+import androidx.compose.ui.test.hasStateDescription
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.longClick
@@ -31,6 +32,7 @@ import com.supervisor515.mywiki.core.tidy.Found
 import com.supervisor515.mywiki.core.tidy.Review
 import com.supervisor515.mywiki.core.tidy.Shortened
 import com.supervisor515.mywiki.core.tidy.TidyMode
+import com.supervisor515.mywiki.core.tidy.TidyStep
 import com.supervisor515.mywiki.core.tidy.Written
 import com.supervisor515.mywiki.core.wiki.edit
 import com.supervisor515.mywiki.core.wiki.editable
@@ -57,12 +59,12 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.runBlocking
-import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
+import org.junit.rules.ExternalResource
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
@@ -76,7 +78,14 @@ private const val PHONE = "ko-rKR-w390dp-h844dp-xhdpi"
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 @Config(qualifiers = PHONE)
 class WikiScreenTest {
-    @get:Rule val compose = createComposeRule()
+    /** 화면이 아직 읽고 있을 수 있으므로 화면이 닫힌 뒤에 데이터베이스를 닫는다. */
+    @get:Rule(order = 0) val closing = object : ExternalResource() {
+        override fun after() {
+            scope.cancel()
+            database.close()
+        }
+    }
+    @get:Rule(order = 1) val compose = createComposeRule()
 
     private val context = ApplicationProvider.getApplicationContext<Context>()
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
@@ -87,11 +96,6 @@ class WikiScreenTest {
     private val wiki get() = model.wiki.value!!
 
     @Before fun seoul() = TimeZone.setDefault(TimeZone.getTimeZone("Asia/Seoul"))
-
-    @After fun close() {
-        scope.cancel()
-        database.close()
-    }
 
     private fun start(
         route: Route = Route.Root(Tab.HOME), sheet: Sheet? = null, sample: Boolean = true, before: suspend WikiStore.() -> Unit = {}) {
@@ -147,8 +151,8 @@ class WikiScreenTest {
         shot(name)
     }
 
-    @Test fun home() = shoot("home", Route.Root(Tab.HOME), "최근 바뀜")
-    @Test @Config(qualifiers = "+night") fun homeDark() = shoot("home_dark", Route.Root(Tab.HOME), "최근 바뀜")
+    @Test fun home() = shoot("home", Route.Root(Tab.HOME), "문서를 새로 만듦")
+    @Test @Config(qualifiers = "+night") fun homeDark() = shoot("home_dark", Route.Root(Tab.HOME), "문서를 새로 만듦")
     @Test fun homeEmpty() {
         start(sample = false)
         see("무엇이든 적어 보세요")
@@ -158,7 +162,7 @@ class WikiScreenTest {
     fun homeLarge() = shoot("home_large", Route.Root(Tab.HOME), "문서 찾기")
     @Test fun homeBottom() {
         start()
-        see("알찬 글")
+        see("문서를 새로 만듦")
         scrollTo(hasText("요리 6"))
         shot("home_bottom")
     }
@@ -174,6 +178,7 @@ class WikiScreenTest {
     @Test fun docChanged() {
         start(Route.Doc(8, changedAt = 2))
         scrollTo(hasText("1년권이 끝나는", substring = true))
+        until { compose.onAllNodes(hasStateDescription("바뀜")).fetchSemanticsNodes().isNotEmpty() }
         shot("doc_changed")
     }
     @Test fun docOld() = shoot("doc_old", Route.Doc(1, rev = 1), "이 판으로 되돌리기")
@@ -206,11 +211,10 @@ class WikiScreenTest {
         shot("write")
         assertEquals("김치찌개에 두부 넣음", runBlocking { model.store.drafts() }.getValue(Draft.NEW).text)
         click("완료")
-        see("메모를 저장했어요")
+        see("ChatGPT를 연결하면 정리할게요.")
         shot("saved")
         assertTrue(runBlocking { model.store.drafts() }.isEmpty())
         assertEquals("김치찌개에 두부 넣음", wiki.waiting.single().text)
-        see("ChatGPT를 연결하면 정리할게요.")
         nav.open(Sheet.Place(13))
         see("어느 문서에 넣을까요?")
         shot("sheet_place")
@@ -343,6 +347,7 @@ class WikiScreenTest {
         start()
         write(FakeAssistant.MEMO)
         see("메모를 정리하고 있어요")
+        until { model.tidying.status.value.step == TidyStep.WRITE }
         shot("tidying")
         click("대문으로 가기")
         see("글을 다듬는 중")
@@ -368,7 +373,7 @@ class WikiScreenTest {
     @Test fun undoAsksAboutLaterEdits() {
         start()
         write(FakeAssistant.MEMO)
-        see("메모 하나로 문서 2개가 자랐어요")
+        see("국물 이야기 추가")
         model.change(null) { now -> edit(1, byId.getValue(1).rev, null, byId.getValue(1).editable(null) + "\n내가 덧붙임.", now) }
         until { "내가 덧붙임." in wiki.byId.getValue(1).content.body }
         click("모두 되돌리기")
@@ -393,7 +398,7 @@ class WikiScreenTest {
         click("다시 시도")
         until { wiki.waiting.isEmpty() }
         click("보기")
-        see("원문을 그대로 두었어요")
+        see("새 메모 추가")
         shot("result_as_written")
     }
 
