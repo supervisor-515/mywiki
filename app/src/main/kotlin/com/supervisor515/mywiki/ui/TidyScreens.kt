@@ -59,6 +59,7 @@ import com.supervisor515.mywiki.core.tidy.withoutJokes
 import com.supervisor515.mywiki.core.wiki.Block
 import com.supervisor515.mywiki.core.wiki.LineKind
 import com.supervisor515.mywiki.core.wiki.kinds
+import com.supervisor515.mywiki.core.github.commitRepo
 import com.supervisor515.mywiki.core.wiki.Memo
 import com.supervisor515.mywiki.core.wiki.Section
 import com.supervisor515.mywiki.core.wiki.Wiki
@@ -92,6 +93,7 @@ val TONES = listOf(
 
 /** 정리한 결과를 한 줄로 */
 fun TidyJob.headline(wiki: Wiki): String {
+    val repo = wiki.memoById[task.memoId]?.takeIf { task.wrong == null }?.let { commitRepo(it.text) }?.substringAfter('/')
     val report = report
     val first = report?.items?.firstOrNull()
     val title = first?.let { wiki.byId[it.docId]?.title }
@@ -100,6 +102,8 @@ fun TidyJob.headline(wiki: Wiki): String {
         first == null && task.research -> "조사했지만 문서는 고치지 않았어요"
         task.research && !report.undone -> if (first?.fresh == true) "조사해서 ‘$title’ 문서를 만들었어요" else "조사한 내용으로 ‘$title’ 문서를 채웠어요"
         report.undone -> "되돌렸어요"
+        first == null && repo != null -> "$repo 커밋을 정리하지 못했어요"
+        repo != null -> if (first?.fresh == true) "$repo 커밋으로 ‘$title’ 문서를 만들었어요" else "$repo 커밋을 ‘$title’ 문서에 정리했어요"
         first == null && task.wrong != null -> "다른 문서에는 고칠 곳이 없었어요"
         first == null -> "문서에 넣지 않았어요"
         task.wrong != null -> "다른 문서 ${report.items.size}개도 바로잡았어요"
@@ -196,6 +200,9 @@ fun SavedScreen(memoId: Long) {
                 }
                 TidyJob.State.DONE -> {
                     Title(job.headline(ui.wiki))
+                    if (commitRepo(memo.text) != null && job.report?.problems.orEmpty().isNotEmpty()) {
+                        Lead(if (job.report?.items.isNullOrEmpty()) "확인되지 않는 내용이 섞여서 문서는 그대로 두었어요." else "확인되지 않는 단락은 빼고 넣었어요.")
+                    }
                     if (job.report?.asWritten == true && !job.report.undone) Lead("다듬은 글이 메모와 달라질 수 있어서, 쓴 그대로 넣었어요.")
                     if (job.task.research && job.report?.problems.orEmpty().isNotEmpty()) Lead("출처로 확인되지 않는 내용이 섞여서 반영하지 않았어요.")
                 }

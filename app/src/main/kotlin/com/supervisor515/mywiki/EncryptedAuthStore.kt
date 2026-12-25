@@ -17,32 +17,28 @@ import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
 
-/** 로그인 정보를 암호화해 저장한다. 키는 폰의 보안 저장소 안에만 있고 앱도 꺼내 볼 수 없다. */
-class EncryptedAuthStore(
-    file: File,
-    private val key: () -> SecretKey = ::keystoreKey,
-) : AuthStore {
+/** 글 하나를 암호화해 저장한다. 키는 폰의 보안 저장소 안에만 있고 앱도 꺼내 볼 수 없다. */
+class EncryptedText(file: File, private val key: () -> SecretKey = ::keystoreKey) {
     private val file = AtomicFile(file)
-    private val json = Json { ignoreUnknownKeys = true }
 
-    override suspend fun load(): AuthState? = withContext(Dispatchers.IO) {
+    suspend fun load(): String? = withContext(Dispatchers.IO) {
         try {
             val bytes = file.readFully()
             val cipher = Cipher.getInstance(TRANSFORMATION)
             cipher.init(Cipher.DECRYPT_MODE, key(), GCMParameterSpec(TAG_BITS, bytes, 0, IV_BYTES))
-            json.decodeFromString<AuthState>(String(cipher.doFinal(bytes, IV_BYTES, bytes.size - IV_BYTES)))
+            String(cipher.doFinal(bytes, IV_BYTES, bytes.size - IV_BYTES))
         } catch (_: FileNotFoundException) {
             null
         } catch (_: GeneralSecurityException) {
             null // 키가 사라졌으면 풀 방법이 없다. 다시 로그인하면 새로 저장된다.
         } catch (_: IllegalArgumentException) {
-            null // 파일이 잘렸거나 형식이 깨짐(SerializationException 포함)
+            null // 파일이 잘렸다.
         }
     }
 
-    override suspend fun save(state: AuthState) = withContext(Dispatchers.IO) {
+    suspend fun save(text: String) = withContext(Dispatchers.IO) {
         val cipher = Cipher.getInstance(TRANSFORMATION).apply { init(Cipher.ENCRYPT_MODE, key()) }
-        val encrypted = cipher.doFinal(json.encodeToString(state).toByteArray())
+        val encrypted = cipher.doFinal(text.toByteArray())
         val out = file.startWrite()
         try {
             out.write(cipher.iv)
@@ -54,11 +50,29 @@ class EncryptedAuthStore(
         }
     }
 
+    suspend fun delete() = withContext(Dispatchers.IO) { file.delete() }
+
     private companion object {
         const val TRANSFORMATION = "AES/GCM/NoPadding"
         const val TAG_BITS = 128
         const val IV_BYTES = 12
     }
+}
+
+/** ChatGPT 로그인 정보 */
+class EncryptedAuthStore(file: File, key: () -> SecretKey = ::keystoreKey) : AuthStore {
+    private val text = EncryptedText(file, key)
+    private val json = Json { ignoreUnknownKeys = true }
+
+    override suspend fun load(): AuthState? = text.load()?.let {
+        try {
+            json.decodeFromString<AuthState>(it)
+        } catch (_: IllegalArgumentException) {
+            null // 형식이 깨졌다(SerializationException 포함).
+        }
+    }
+
+    override suspend fun save(state: AuthState) = text.save(json.encodeToString(state))
 }
 
 private const val KEY_ALIAS = "auth"

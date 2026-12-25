@@ -39,6 +39,7 @@ sealed interface Route {
     @Serializable data class Saved(val memoId: Long) : Route
     @Serializable data object Lab : Route
     @Serializable data object Backup : Route
+    @Serializable data object Commits : Route
 
     /** 위키 전체를 새 형식으로 정리하기 */
     @Serializable data object Organize : Route

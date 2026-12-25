@@ -11,11 +11,14 @@ import com.supervisor515.mywiki.backup.GoogleAccess
 import com.supervisor515.mywiki.core.ai.ChatGptClient
 import com.supervisor515.mywiki.core.auth.ChatGptAuth
 import com.supervisor515.mywiki.core.backup.Drive
+import com.supervisor515.mywiki.core.github.GitHub
 import com.supervisor515.mywiki.core.tidy.PROMPT_VERSION
 import com.supervisor515.mywiki.core.tidy.TidyOptions
 import com.supervisor515.mywiki.data.Photos
 import com.supervisor515.mywiki.data.WikiStore
 import com.supervisor515.mywiki.data.openWikiDatabase
+import com.supervisor515.mywiki.github.CommitWorker
+import com.supervisor515.mywiki.github.Commits
 import com.supervisor515.mywiki.signin.SignInController
 import com.supervisor515.mywiki.signin.SignInService
 import com.supervisor515.mywiki.tidy.Hold
@@ -68,6 +71,7 @@ class AppContainer(app: Application) {
         scope.launch {
             resume(Hold.OFFLINE, Hold.TEMPORARY)
             backups.flush()
+            commits.runIfDue()
         }
     }
     val notice = TidyNotice(app)
@@ -85,6 +89,11 @@ class AppContainer(app: Application) {
         restored = { model.reload() }, schedule = { BackupWorker.schedule(app, it) }, soon = { BackupWorker.soon(app) },
     )
 
+    val commits: Commits = Commits(
+        app, store, tidying, EncryptedText(File(app.noBackupFilesDir, "github.bin")), { GitHub(http, it) }, scope,
+        schedule = { CommitWorker.schedule(app, it) },
+    )
+
     val lab by lazy { LabRunner(File(app.filesDir, "lab-$PROMPT_VERSION.json"), connection, scope) { prefs.tidy.value.tone } }
 
     /** 앱이 화면에 보이는 동안은 알림 대신 화면 아래의 한 줄로 알린다. */
@@ -94,6 +103,7 @@ class AppContainer(app: Application) {
         scope.launch { auth.load() }
         // 폰이 뒤에서 도는 일을 막아 두었어도 앱을 켜면 남은 것을 올린다.
         backups.sync()
+        commits.runIfDue()
         scope.launch {
             connection.state.map { connection.connected && it.account is AccountState.SignedIn }.distinctUntilChanged()
                 .collect { ready -> if (ready) resume(Hold.SIGNED_OUT, Hold.NOT_ALLOWED) }

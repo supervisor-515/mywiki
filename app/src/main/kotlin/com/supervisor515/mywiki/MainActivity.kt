@@ -91,6 +91,7 @@ class MainActivity : ComponentActivity() {
     override fun onStart() {
         super.onStart()
         container.visible = true
+        container.commits.runIfDue()
     }
 
     override fun onStop() {
@@ -146,6 +147,7 @@ class MainActivity : ComponentActivity() {
                     look = look,
                     lab = container.lab,
                     backups = container.backups,
+                    commits = container.commits,
                     tidy = container.prefs.tidy.collectAsStateWithLifecycle().value,
                     welcomed = container.prefs.welcomed.collectAsStateWithLifecycle().value,
                     navigator = navigator,

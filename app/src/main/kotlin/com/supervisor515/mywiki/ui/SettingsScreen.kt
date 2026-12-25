@@ -43,12 +43,14 @@ import com.supervisor515.mywiki.R
 import com.supervisor515.mywiki.Theme
 import com.supervisor515.mywiki.backup.Backups
 import com.supervisor515.mywiki.core.backup.DriveProblem
+import com.supervisor515.mywiki.core.github.GitHubProblem
+import com.supervisor515.mywiki.github.Commits
 import com.supervisor515.mywiki.TidyPrefs
 import com.supervisor515.mywiki.signin.SignInStatus
 import com.supervisor515.mywiki.tidy.TidyNotice
 
 @Composable
-fun SettingsScreen(state: ConnectionState, version: String, actions: Actions, look: Look, tidy: TidyPrefs, backups: Backups?, onOpenLab: () -> Unit) {
+fun SettingsScreen(state: ConnectionState, version: String, actions: Actions, look: Look, tidy: TidyPrefs, backups: Backups?, commits: Commits?, onOpenLab: () -> Unit) {
     val nav = ui.nav
     var choosingModel by rememberSaveable { mutableStateOf(false) }
     var signingOut by rememberSaveable { mutableStateOf(false) }
@@ -72,6 +74,16 @@ fun SettingsScreen(state: ConnectionState, version: String, actions: Actions, lo
         val file = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri -> uri?.let { model.openFile(it, resolver) { nav.open(Route.Write) } } }
         SettingRow("문서 가져오기", sub = "써 둔 마크다운 문서를 zip으로 한꺼번에 넣어요") { file.launch(arrayOf("*/*")) }
         SettingRow("위키 전체 정리", sub = "문서를 모두 새 위키 형식으로 다시 짜요") { nav.open(Route.Organize) }
+        val github = commits?.state?.collectAsStateWithLifecycle()?.value
+        SettingRow(
+            "GitHub 커밋 정리",
+            sub = when {
+                github?.problem != null && github.problem.kind != GitHubProblem.Kind.TEMPORARY -> "멈췄어요. ${github.problem.message()}"
+                github?.on == true -> "매일 밤 10시쯤 새 커밋을 문서에 정리해요"
+                else -> "만들고 있는 것들의 커밋을 매일 밤 문서에 정리해요"
+            },
+            value = github?.takeIf { it.on }?.checkedAt?.let { ui.dates.ago(it) },
+        ) { nav.open(Route.Commits) }
         val backup = backups?.state?.collectAsStateWithLifecycle()?.value
         SettingRow(
             "백업과 되살리기",

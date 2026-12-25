@@ -1,6 +1,7 @@
 package com.supervisor515.mywiki.core.tidy
 
 import com.supervisor515.mywiki.core.ai.Answer
+import com.supervisor515.mywiki.core.github.commitRepo
 import com.supervisor515.mywiki.core.wiki.Change
 import com.supervisor515.mywiki.core.wiki.Document
 import com.supervisor515.mywiki.core.wiki.EditRefused
@@ -35,6 +36,8 @@ private const val MAX_SOURCES = 20_000
 /** 문서 목록에 올릴 개수. 더 많으면 메모와 가까운 것만 올린다. */
 private const val MAX_LISTED = 200
 
+private val QUOTED = Regex("“(.+?)”")
+
 class TidyFailed(message: String) : Exception(message)
 
 /**
@@ -58,9 +61,9 @@ class Tidier(private val zone: ZoneId, private val ask: suspend (Prompt) -> Answ
         // 문서를 다시 짜는 일에는 메모가 없다.
         val memo = if (task.docId != null) Memo(task.memoId, now, "") else wiki.memoById.getValue(task.memoId)
         val run = Run(wiki, memo, task, options, now, from, save)
-        if (task.docId == null && task.wrong == null && !task.research && isDocument(memo.text)) return run.shelve()
+        if (task.docId == null && task.wrong == null && !task.research && commitRepo(memo.text) == null && isDocument(memo.text)) return run.shelve()
         if (task.docId != null) return run.organize()
-        return if (task.mode == TidyMode.RAW || task.mode == TidyMode.SPELL) run.placeAsWritten() else run.rewrite()
+        return if (commitRepo(memo.text) == null && (task.mode == TidyMode.RAW || task.mode == TidyMode.SPELL)) run.placeAsWritten() else run.rewrite()
     }
 
     private inner class Run(
@@ -74,6 +77,9 @@ class Tidier(private val zone: ZoneId, private val ask: suspend (Prompt) -> Answ
 
         /** 다시 짤 문서 */
         private val organized = task.docId?.let(wiki.byId::get)?.takeUnless { it.gone || it.locked }
+
+        /** 앱이 모아 온 커밋이다. 간추려 쓰는 것이 맞으므로 빠진 숫자를 따지지 않고, 로그를 문서에 그대로 붙이지도 않는다. */
+        private val commits = task.wrong == null && commitRepo(memo.text) != null
 
         private val today: LocalDate = Instant.ofEpochMilli(now).atZone(zone).toLocalDate()
 
@@ -172,10 +178,11 @@ class Tidier(private val zone: ZoneId, private val ask: suspend (Prompt) -> Answ
                 val problems = when {
                     assembly == null -> listOf("답을 정해진 형식으로 읽을 수 없다.")
                     else -> assembly.problems + evidence.wrongSums + assembly.edited.flatMap { it.check(evidence) } +
-                        if (task.wrong == null && !task.research && assembly.skipped.isEmpty()) missingFrom(memo, assembly.edited, zone) else emptyList()
+                        if (task.wrong == null && !task.research && !commits && assembly.skipped.isEmpty()) missingFrom(memo, assembly.edited, zone) else emptyList()
                 }.ifEmpty { review(assembly!!, known.values, answer) }
                 if (problems.isEmpty()) return finish(assembly!!)
                 if (progress.rewritten) {
+                    if (commits) return salvage(written ?: Written(), evidence(known, documents), base.keys, problems)
                     if (task.wrong != null || task.research) return Tidied(Change(), report(null).copy(problems = problems))
                     val home = task.target ?: written?.documents?.firstOrNull { wiki.find(cleanTitle(it.title))?.locked != true }?.title ?: progress.home
                     return putAsWritten(home.orEmpty(), memo.text).let { Tidied(it.change, it.report.copy(asWritten = true, problems = problems)) }
@@ -184,6 +191,36 @@ class Tidier(private val zone: ZoneId, private val ask: suspend (Prompt) -> Answ
                 written = parseAnswer(raw)
                 update(progress.copy(written = written, rewritten = true))
             }
+        }
+
+        private fun evidence(known: Map<Long, Memo>, shown: List<Document>): (List<Sum>) -> Evidence = { Evidence(known, zone, sums = it, shown = shown) }
+
+        /** 끝내 걸리는 단락만 빼고 나머지는 살린다. */
+        fun salvage(answer: Written, evidence: (List<Sum>) -> Evidence, shown: Set<Long>, problems: List<String>): Tidied {
+            val sums = answer.sums.filter { evidence(listOf(it)).wrongSums.isEmpty() }
+            val proof = evidence(sums)
+            fun sound(documents: List<WrittenDocument>) = assemble(answer.copy(documents = documents, sums = sums), shown).let { made ->
+                made.problems.isEmpty() && made.edited.all { it.check(proof).isEmpty() }
+            }
+            // 검수에서 짚은 문장이 든 단락은 숫자가 맞아도 믿지 않는다.
+            fun blamed(part: WrittenSection) = plain(part.text).let { text ->
+                problems.any { problem -> text.lines().any { line -> line.trim().length >= 8 && line.trim() in problem } || QUOTED.find(problem)?.let { it.groupValues[1].take(40) in text } == true }
+            }
+            val kept = answer.documents.fold(emptyList<WrittenDocument>()) { done, doc ->
+                val old = wiki.find(cleanTitle(doc.title))
+                // 문서 전체를 다시 쓴 답은 일부만 받으면 나머지를 잃는다.
+                if (doc.rewrite && old != null) {
+                    if (doc.sections.none(::blamed) && sound(done + doc)) done + doc else done
+                } else {
+                    val bare = doc.copy(info = if (old == null || sound(done + doc.copy(sections = emptyList()))) doc.info else old.content.info, sections = emptyList())
+                    val sections = doc.sections.filterNot(::blamed).fold(bare) { now, part ->
+                        now.copy(sections = now.sections + part).takeIf { sound(done + it) } ?: now
+                    }
+                    if (sections.sections.isEmpty()) done else done + sections
+                }
+            }
+            if (kept.isEmpty()) return Tidied(Change(), report(null).copy(problems = problems))
+            return finish(assemble(answer.copy(documents = kept, sums = sums), shown)).let { Tidied(it.change, it.report.copy(problems = problems)) }
         }
 
         /**

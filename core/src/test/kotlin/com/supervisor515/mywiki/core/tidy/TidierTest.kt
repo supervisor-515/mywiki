@@ -145,6 +145,26 @@ class TidierTest {
         assertTrue(wiki.waiting.isEmpty())
     }
 
+    @Test fun `커밋 기록은 간추려 넣고, 걸리는 단락만 뺀다`() {
+        val log = "GitHub 커밋 기록: tester/stew\n주소: https://github.com/tester/stew\n기간: 2026-12-20 ~ 2026-12-21\n커밋: 2개\n\n[커밋]\n- 2026-12-20 3c9b4ef 타이머 추가\n- 2026-12-21 4d0c5fa 색 고침"
+        val id = memo(log)
+        val good = section("12월 20일에 타이머를 더했다.[^$id]", heading = "타이머")
+        val bad = section("사용자가 700명으로 늘었다.[^$id]", heading = "사용자")
+        // 빠진 숫자를 따지지 않는다. 정리 방식이 원문 그대로여도 로그를 붙이지 않는다.
+        val ai = Script(Written(listOf(stew(good))), OK)
+        assertFalse(tidy(ai, id, TidyMode.RAW, "김치찌개").report.asWritten)
+        assertTrue("tester/stew" in ai.prompts[0].instructions)
+
+        val kept = tidy(Script(Written(listOf(stew(good, bad))), Written(listOf(stew(good, bad)))), id, target = "김치찌개")
+        val titles = kept.change.documents.single().sections.map { it.title }
+        assertTrue("$titles", "타이머" in titles && "사용자" !in titles)
+        assertFalse(kept.change.memos.single().waiting)
+
+        val doubted = Review(listOf(Review.Problem("12월 20일에 타이머를 더했다.", "없는 말")))
+        val none = tidy(Script(Written(listOf(stew(good))), doubted, Written(listOf(stew(good))), doubted), id, target = "김치찌개")
+        assertEquals("쓸 것이 없으면 문서를 그대로 둔다", Change(), none.change)
+    }
+
     @Test fun `AI 검수가 찾은 문제도 한 번만 다시 쓴다`() {
         val id = memo()
         val good = Written(listOf(stew(broth)))

@@ -22,13 +22,16 @@ import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
+import androidx.compose.foundation.text.BasicSecureTextField
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.TextAutoSize
 import androidx.compose.foundation.text.input.InputTransformation
 import androidx.compose.foundation.text.input.KeyboardActionHandler
+import androidx.compose.foundation.text.input.TextFieldDecorator
 import androidx.compose.foundation.text.input.TextFieldLineLimits
 import androidx.compose.foundation.text.input.TextFieldState
+import androidx.compose.foundation.text.input.TextObfuscationMode
 import androidx.compose.foundation.text.input.maxLengthReject
 import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
 import androidx.compose.foundation.text.selection.SelectionContainer
@@ -318,7 +321,7 @@ fun SwitchRow(title: String, sub: String?, on: Boolean, onChange: (Boolean) -> U
     }
 }
 
-/** 글 입력칸 */
+/** 글 입력칸. [secret]이면 쓴 글을 점으로 가리고 복사하지 못하게 한다. */
 @Composable
 fun WikiField(
     state: TextFieldState,
@@ -327,28 +330,35 @@ fun WikiField(
     modifier: Modifier = Modifier,
     lines: TextFieldLineLimits = TextFieldLineLimits.SingleLine,
     autoFocus: Boolean = false,
+    secret: Boolean = false,
     onDone: (() -> Unit)? = null,
 ) {
     val focus = remember { FocusRequester() }
     if (autoFocus) LaunchedEffect(Unit) { focus.requestFocus() }
-    BasicTextField(
+    val decorator = TextFieldDecorator { field ->
+        Box(
+            Modifier.background(colors.fill, Corner).heightIn(min = Space.touch).padding(horizontal = 14.dp, vertical = Space.x3),
+            contentAlignment = if (lines == TextFieldLineLimits.SingleLine) Alignment.CenterStart else Alignment.TopStart,
+        ) {
+            if (state.text.isEmpty()) Text(placeholder, style = type.row, color = colors.ink3)
+            field()
+        }
+    }
+    val field = modifier.fillMaxWidth().focusRequester(focus).semantics { contentDescription = label }
+    val style = type.row.copy(color = colors.ink)
+    if (secret) BasicSecureTextField(
+        state, field, inputTransformation = InputTransformation.maxLengthReject(MAX_DRAFT), textStyle = style,
+        cursorBrush = SolidColor(colors.accent), textObfuscationMode = TextObfuscationMode.Hidden, decorator = decorator,
+    ) else BasicTextField(
         state,
-        modifier.fillMaxWidth().focusRequester(focus).semantics { contentDescription = label },
+        field,
         inputTransformation = InputTransformation.maxLengthReject(MAX_DRAFT),
-        textStyle = type.row.copy(color = colors.ink),
+        textStyle = style,
         lineLimits = lines,
         cursorBrush = SolidColor(colors.accent),
         keyboardOptions = if (onDone != null) KeyboardOptions(imeAction = ImeAction.Done) else KeyboardOptions.Default,
         onKeyboardAction = onDone?.let { done -> KeyboardActionHandler { done() } },
-        decorator = { field ->
-            Box(
-                Modifier.background(colors.fill, Corner).heightIn(min = Space.touch).padding(horizontal = 14.dp, vertical = Space.x3),
-                contentAlignment = if (lines == TextFieldLineLimits.SingleLine) Alignment.CenterStart else Alignment.TopStart,
-            ) {
-                if (state.text.isEmpty()) Text(placeholder, style = type.row, color = colors.ink3)
-                field()
-            }
-        },
+        decorator = decorator,
     )
 }
 

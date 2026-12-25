@@ -34,12 +34,14 @@ fun Wiki.frontPage(today: LocalDate, zone: ZoneId): FrontPage {
 }
 
 /** 날짜 표기 */
-class Dates(private val now: Long, private val zone: ZoneId) {
+class Dates(val now: Long, private val zone: ZoneId) {
     private fun at(time: Long) = Instant.ofEpochMilli(time).atZone(zone)
 
     val today: LocalDate = at(now).toLocalDate()
 
     fun day(time: Long): String = at(time).run { "${year}년 ${monthValue}월 ${dayOfMonth}일" }
+
+    fun day(day: LocalDate): String = "${day.year}년 ${day.monthValue}월 ${day.dayOfMonth}일"
 
     fun clock(time: Long): String = at(time).run { "%02d:%02d".format(hour, minute) }
 
