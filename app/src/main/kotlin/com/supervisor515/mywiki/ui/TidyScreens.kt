@@ -74,7 +74,7 @@ import com.supervisor515.mywiki.data.TidyJob
 import com.supervisor515.mywiki.tidy.Hold
 import com.supervisor515.mywiki.tidy.TidyStatus
 
-private val STEPS = listOf("알맞은 문서를 찾는 중", "문서를 쓰는 중", "메모와 다른 내용이 없는지 확인하는 중")
+internal val STEPS = listOf("알맞은 문서를 찾는 중", "문서를 쓰는 중", "메모와 다른 내용이 없는지 확인하는 중")
 
 val MODES = listOf(
     Triple(TidyMode.AUTO, "알아서", "글과 표로 엮어서 문서를 고쳐요"),
@@ -176,7 +176,9 @@ fun SavedScreen(memoId: Long) {
     val status by ui.model.tidying.status.collectAsStateWithLifecycle()
     val memo = ui.wiki.memoById[memoId] ?: return
     val job = jobs[memoId]
-    val home = { ui.nav.root(Tab.HOME) }
+    // GitHub 커밋 화면에서 하나씩 눌러 보던 중이면 그 목록으로 돌아간다.
+    val listed = ui.nav.state.stack.let { it.getOrNull(it.lastIndex - 1)?.route == Route.Commits }
+    val home = { if (listed) ui.nav.back() else ui.nav.root(Tab.HOME) }
     BackHandler(onBack = home)
     Column(Modifier.fillMaxSize()) {
         TopBar(icon = R.drawable.ic_close, iconLabel = "닫기", onIcon = home)
@@ -210,7 +212,7 @@ fun SavedScreen(memoId: Long) {
             MemoBox(memo, Modifier.screenPadding().padding(top = Space.x4, bottom = Space.x2))
             if (job?.state == TidyJob.State.DONE) Outcome(memo, job)
         }
-        SavedFoot(memo, job, status, home)
+        SavedFoot(memo, job, status, if (listed) "돌아가기" else "대문으로 가기", home)
     }
 }
 
@@ -277,7 +279,7 @@ internal fun WikiUi.undoTidy(memoId: Long, job: TidyJob, docIds: Set<Long>) {
 }
 
 @Composable
-private fun SavedFoot(memo: Memo, job: TidyJob?, status: TidyStatus, home: () -> Unit) {
+private fun SavedFoot(memo: Memo, job: TidyJob?, status: TidyStatus, away: String, home: () -> Unit) {
     val ui = ui
     val model = ui.model
     val report = job?.report
@@ -301,7 +303,7 @@ private fun SavedFoot(memo: Memo, job: TidyJob?, status: TidyStatus, home: () ->
                         ui.undoTidy(memo.id, job, report.live.mapTo(HashSet()) { it.docId })
                     }
             }
-            if (!memo.waiting || queued) WikiButton(if (queued) "대문으로 가기" else "확인", Modifier.weight(1f), primary = true, onClick = home)
+            if (!memo.waiting || queued) WikiButton(if (queued) away else "확인", Modifier.weight(1f), primary = true, onClick = home)
         }
         if (queued && status.memoId == memo.id) Text(
             "나가도 정리는 계속돼요", Modifier.fillMaxWidth().padding(bottom = Space.x3),

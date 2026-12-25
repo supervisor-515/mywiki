@@ -20,14 +20,34 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.supervisor515.mywiki.core.github.GitHubProblem
+import com.supervisor515.mywiki.core.github.commitRepo
+import com.supervisor515.mywiki.core.wiki.Wiki
+import com.supervisor515.mywiki.data.TidyJob
 import com.supervisor515.mywiki.github.CommitState
 import com.supervisor515.mywiki.github.Commits
+import com.supervisor515.mywiki.tidy.Hold
 import java.time.LocalDate
 
 private const val NEW_TOKEN = "https://github.com/settings/personal-access-tokens/new"
 
 /** 기한이 이만큼 남으면 알린다. */
 private const val EXPIRES_SOON = 14 * 24 * 3_600_000L
+
+private const val MAX_FINISHED = 15
+
+/** 가져온 커밋이 어떻게 되었는지 */
+private fun TidyJob.outcome(wiki: Wiki): String {
+    val item = report?.items?.firstOrNull()
+    val title = item?.let { wiki.byId[it.docId]?.title }
+    return when {
+        state == TidyJob.State.QUEUED -> "차례를 기다려요"
+        state == TidyJob.State.FAILED -> "정리하지 못했어요. 누르면 다시 할 수 있어요"
+        report?.undone == true -> "되돌렸어요"
+        item == null -> "문서는 고치지 않았어요. 누르면 까닭을 봐요"
+        item.fresh -> "‘$title’ 문서를 만들었어요"
+        else -> "‘$title’ 문서에 정리했어요"
+    }
+}
 
 fun GitHubProblem.message(): String = when (kind) {
     GitHubProblem.Kind.TOKEN -> if (code == "format") "토큰이 아닌 것 같아요. github_pat_로 시작하는 글자를 모두 복사해 주세요." else "토큰이 맞지 않거나 기한이 지났어요. 새 토큰을 넣어 주세요."
@@ -39,6 +59,13 @@ fun GitHubProblem.message(): String = when (kind) {
 fun CommitsScreen(commits: Commits, openUrl: (String) -> Unit) {
     val ui = ui
     val state by commits.state.collectAsStateWithLifecycle()
+    val jobs by ui.model.jobs.collectAsStateWithLifecycle()
+    val status by ui.model.tidying.status.collectAsStateWithLifecycle()
+    // 남은 것은 모두, 끝난 것은 최근 것만 보여 준다.
+    val (waiting, finished) = jobs.values.filter { job -> job.task.wrong == null && ui.wiki.memoById[job.task.memoId]?.let { commitRepo(it.text) } != null }
+        .partition { it.state == TidyJob.State.QUEUED }
+    val queued = waiting.size
+    val rows = waiting.sortedWith(compareBy({ it.task.memoId != status.memoId }, { it.task.memoId })) + finished.sortedByDescending { it.task.memoId }.take(MAX_FINISHED)
     var leaving by rememberSaveable { mutableStateOf(false) }
     LaunchedEffect(state.login) { if (state.login != null && state.repos == null) commits.loadRepos() }
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = Space.x6)) {
@@ -67,6 +94,31 @@ fun CommitsScreen(commits: Commits, openUrl: (String) -> Unit) {
                     if (state.on) WikiButton("지금 가져오기", Modifier.screenPadding().fillMaxWidth(), enabled = !state.busy) { commits.collectNow() }
                     else Start(state, commits)
                 }
+            }
+        }
+        if (rows.isNotEmpty()) {
+            item {
+                Band()
+                SectionCap("문서에 정리")
+                Quiet(
+                    when {
+                        queued == 0 -> "가져온 커밋을 모두 처리했어요. 누르면 결과를 봐요."
+                        status.hold != null -> "${queued}개 남았어요. ${status.hold.reason()}"
+                        else -> "AI가 하나씩 정리하고 있어요. ${queued}개 남았고, 앱을 나가도 계속해요."
+                    },
+                )
+                when {
+                    queued == 0 || status.hold == null -> {}
+                    status.hold == Hold.SIGNED_OUT || status.hold == Hold.NOT_ALLOWED ->
+                        WikiButton("ChatGPT 연결하기", Modifier.screenPadding().padding(bottom = Space.x2).fillMaxWidth()) { ui.nav.root(Tab.SETTINGS) }
+                    else -> WikiButton("정리 다시 시도", Modifier.screenPadding().padding(bottom = Space.x2).fillMaxWidth(), onClick = ui.model::retryTidying)
+                }
+            }
+            items(rows, key = { "job ${it.task.memoId}" }) { job ->
+                ListRow(
+                    commitRepo(ui.wiki.memoById.getValue(job.task.memoId).text)!!.substringAfter('/'),
+                    sub = if (status.memoId == job.task.memoId) STEPS[status.step.ordinal] else job.outcome(ui.wiki),
+                ) { ui.nav.open(Route.Saved(job.task.memoId)) }
             }
         }
         if (state.login != null) {

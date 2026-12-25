@@ -43,6 +43,7 @@ import java.time.LocalDate
 import java.time.ZonedDateTime
 import java.util.TimeZone
 import javax.crypto.spec.SecretKeySpec
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -179,6 +180,8 @@ class CommitsTest {
         idle { commits.state.value.problem?.kind == GitHubProblem.Kind.TEMPORARY }
         assertNull(commits.state.value.checkedAt)
         assertEquals(1, logs().size)
+        // 끝까지 읽지 못했어도 가져온 것은 정리한다.
+        tidied()
         launchApp()
         assertEquals(GitHubProblem.Kind.TEMPORARY, commits.state.value.problem?.kind)
         broken = false
@@ -250,14 +253,22 @@ class CommitsTest {
         idle { commits.state.value.login != null }
         compose.waitUntil(5_000) { compose.waitForIdle(); compose.onAllNodesWithText("언제부터 가져올까요?").fetchSemanticsNodes().isNotEmpty() }
         shot("commits_start")
+        ai.gate = CompletableDeferred()
         click("가져오기 시작")
-        idle { commits.state.value.checkedAt != null }
+        idle { commits.state.value.checkedAt != null && tidying.status.value.memoId != null }
+        compose.waitUntil(5_000) { compose.waitForIdle(); compose.onAllNodesWithText("차례를 기다려요").fetchSemanticsNodes().isNotEmpty() }
+        compose.waitUntil(5_000) { compose.waitForIdle(); compose.onAllNodesWithText("문서를 쓰는 중").fetchSemanticsNodes().isNotEmpty() }
+        shot("commits_tidying")
+        ai.gate!!.complete(Unit)
         tidied()
-        compose.waitForIdle()
+        compose.waitUntil(5_000) { compose.waitForIdle(); compose.onAllNodesWithText("가져온 커밋을 모두", substring = true).fetchSemanticsNodes().isNotEmpty() }
         model.message.value = null
         shot("commits")
         nav.open(Route.Saved(logs().minBy { it.id }.id))
         compose.waitUntil(5_000) { compose.waitForIdle(); compose.onAllNodesWithText("커밋 정리", substring = true).fetchSemanticsNodes().isNotEmpty() }
         shot("commits_result")
+        click("확인")
+        compose.waitForIdle()
+        assertEquals("보던 목록으로 돌아간다", Route.Commits, nav.top.route)
     }
 }

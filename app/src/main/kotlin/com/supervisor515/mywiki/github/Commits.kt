@@ -206,11 +206,12 @@ class Commits(
             // 메모를 저장한 뒤에 적는다. 그 사이 앱이 꺼지면 다시 읽지만, 메모에 있는 커밋은 빠진다.
             seen[repo.name] = got.seen
             prefs.edit(commit = true) { putString("seen", Json.encodeToString(seenFormat, seen)) }
+            // 다음 리포에서 끊겨도 이미 가져온 것은 정리되게 바로 시작한다.
+            if (text != null) tidying.start()
         }
         prefs.edit { putLong("checked_at", now) }
         current.update { it.copy(checkedAt = now, found = commits to count) }
         remember(null)
-        if (count > 0) tidying.start()
     }
 
     private fun work(block: suspend () -> Unit): Job = scope.launch {
