@@ -146,7 +146,7 @@ class TidierTest {
     }
 
     @Test fun `커밋 기록은 간추려 넣고, 걸리는 단락만 뺀다`() {
-        val log = "GitHub 커밋 기록: tester/stew\n주소: https://github.com/tester/stew\n기간: 2026-12-20 ~ 2026-12-21\n커밋: 2개\n\n[커밋]\n- 2026-12-20 3c9b4ef 타이머 추가\n- 2026-12-21 4d0c5fa 색 고침"
+        val log = "GitHub 커밋 기록: tester/stew\n주소: https://github.com/tester/stew\n기간: 2026-12-20 ~ 2026-12-21\n커밋: 2개\n\n[커밋]\n- 2026-12-20 1a2b3c4 타이머 추가\n- 2026-12-21 4d0c5fa 색 고침"
         val id = memo(log)
         val good = section("12월 20일에 타이머를 더했다.[^$id]", heading = "타이머")
         val bad = section("사용자가 700명으로 늘었다.[^$id]", heading = "사용자")

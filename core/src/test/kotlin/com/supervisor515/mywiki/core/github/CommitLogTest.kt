@@ -116,7 +116,7 @@ class CommitLogTest {
             it + it.importAll(
                 listOf(
                     WikiFile("dev.md", "# 만든 것들\n\n## 목록\n\n[근무표](https://github.com/tester/duty) 2026-12-13, [일기](https://github.com/tester/diary), [게임](https://github.com/tester/game) 2027-03-01\n"),
-                    WikiFile("dev/duty.md", "# 근무표 만들기\n\n## 기록\n\n[리포](https://github.com/tester/duty) `3c9b4ef` 2026-12-11\n"),
+                    WikiFile("dev/duty.md", "# 근무표 만들기\n\n## 기록\n\n[리포](https://github.com/tester/duty) `1a2b3c4` 2026-12-11\n"),
                     WikiFile("trip.md", "# 여행\n\n## 날짜\n\n2026-12-20에 다녀왔다.\n"),
                 ), 0,
             ).change
@@ -124,6 +124,6 @@ class CommitLogTest {
         assertEquals("근무표 만들기", wiki.docOf("tester/duty")?.title)
         assertNull(wiki.docOf("tester/none"))
         assertEquals(LocalDate.parse("2026-12-13"), wiki.lastRecorded(LocalDate.parse("2026-12-25")))
-        assertTrue(wiki.knows()(Commit("3c9b4ef" + "0".repeat(33), 0, "", merge = false, auto = false)))
+        assertTrue(wiki.knows()(Commit("1a2b3c4" + "0".repeat(33), 0, "", merge = false, auto = false)))
     }
 }
