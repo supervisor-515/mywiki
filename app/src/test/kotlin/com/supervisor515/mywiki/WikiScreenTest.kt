@@ -69,14 +69,12 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.cancel
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
-import org.junit.rules.ExternalResource
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
@@ -90,17 +88,11 @@ private const val PHONE = "ko-rKR-w390dp-h844dp-xhdpi"
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 @Config(qualifiers = PHONE)
 class WikiScreenTest {
-    /** 화면이 아직 읽고 있을 수 있으므로 화면이 닫힌 뒤에 데이터베이스를 닫는다. */
-    @get:Rule(order = 0) val closing = object : ExternalResource() {
-        override fun after() {
-            scope.cancel()
-            database.close()
-        }
-    }
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    @get:Rule(order = 0) val closing: Closing = Closing(scope) { database }
     @get:Rule(order = 1) val compose = createComposeRule()
 
     private val context = ApplicationProvider.getApplicationContext<Context>()
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private lateinit var database: WikiDatabase
     private lateinit var model: WikiModel
     private lateinit var nav: Navigator
@@ -111,7 +103,7 @@ class WikiScreenTest {
 
     private fun start(
         route: Route = Route.Root(Tab.HOME), sheet: Sheet? = null, sample: Boolean = true, before: suspend WikiStore.() -> Unit = {}) {
-        database = openWikiDatabase(context, "screen.db")
+        database = openWikiDatabase(context, "screen.db", closing.executor)
         val store = WikiStore(database.dao(), { SampleWiki.now })
         runBlocking {
             if (sample) store.change { SampleWiki.change }
@@ -307,7 +299,10 @@ class WikiScreenTest {
         click("조사하기")
         see("출처가 있는 내용을 찾지 못했어요")
         assertEquals(before, wiki.find("운동화"))
+        // 첫 결과의 글이 남아 있으므로 두 번째 조사가 정말 끝나기를 기다린다.
+        val asked = ai.asked.size
         click("다시 조사하기")
+        until { ai.asked.size > asked && model.jobs.value.values.none { it.state == TidyJob.State.QUEUED } }
         see("출처가 있는 내용을 찾지 못했어요")
     }
 

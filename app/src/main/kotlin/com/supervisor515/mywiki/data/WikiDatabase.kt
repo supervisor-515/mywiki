@@ -27,6 +27,7 @@ import com.supervisor515.mywiki.core.wiki.Editor
 import com.supervisor515.mywiki.core.wiki.Memo
 import com.supervisor515.mywiki.core.wiki.Revision
 import java.io.File
+import java.util.concurrent.Executor
 import kotlinx.serialization.json.Json
 
 /** 지금 내용은 [rev]번 판에 있다. */
@@ -242,11 +243,13 @@ private class KeepCorruptFile(private val context: Context) : SupportSQLiteOpenH
     }
 }
 
-fun openWikiDatabase(context: Context, name: String = "wiki.db"): WikiDatabase =
+/** @param executor 읽고 쓰는 일을 맡을 스레드. 시험에서 모두 끝났는지 알려고 넘긴다. */
+fun openWikiDatabase(context: Context, name: String = "wiki.db", executor: Executor? = null): WikiDatabase =
     Room.databaseBuilder(context, WikiDatabase::class.java, name)
         .openHelperFactory(KeepCorruptFile(context))
         .addCallback(object : RoomDatabase.Callback() {
             // 저장했다고 알린 글은 바로 전원이 꺼져도 남아야 한다.
             override fun onOpen(db: SupportSQLiteDatabase) = db.execSQL("PRAGMA synchronous = FULL")
         })
+        .apply { executor?.let(::setQueryExecutor) }
         .build()

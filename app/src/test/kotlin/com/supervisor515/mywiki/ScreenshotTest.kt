@@ -12,6 +12,7 @@ import com.github.takahirom.roborazzi.captureScreenRoboImage
 import com.supervisor515.mywiki.core.ai.Model
 import com.supervisor515.mywiki.core.tidy.Tone
 import com.supervisor515.mywiki.data.Photos
+import com.supervisor515.mywiki.data.WikiDatabase
 import com.supervisor515.mywiki.data.WikiStore
 import com.supervisor515.mywiki.data.openWikiDatabase
 import com.supervisor515.mywiki.signin.SignInStatus
@@ -27,10 +28,8 @@ import java.io.File
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.cancel
 import org.junit.Rule
 import org.junit.Test
-import org.junit.rules.ExternalResource
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
@@ -43,18 +42,12 @@ private const val PHONE = "ko-rKR-w390dp-h844dp-xhdpi"
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 @Config(qualifiers = PHONE)
 class ScreenshotTest {
-    /** 화면이 아직 읽고 있을 수 있으므로 화면이 닫힌 뒤에 데이터베이스를 닫는다. */
-    @get:Rule(order = 0) val closing = object : ExternalResource() {
-        override fun after() {
-            scope.cancel()
-            database.close()
-        }
-    }
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    @get:Rule(order = 0) val closing: Closing = Closing(scope) { database }
     @get:Rule(order = 1) val compose = createComposeRule()
 
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val context = ApplicationProvider.getApplicationContext<Context>()
-    private val database = openWikiDatabase(context, "settings.db")
+    private val database: WikiDatabase = openWikiDatabase(context, "settings.db", closing.executor)
     private val store = WikiStore(database.dao())
     private val model = WikiModel(store, Photos(context.filesDir), Tidying(store, FakeAssistant(), scope), scope)
 
