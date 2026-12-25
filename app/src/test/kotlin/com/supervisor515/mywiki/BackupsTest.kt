@@ -2,6 +2,7 @@ package com.supervisor515.mywiki
 
 import android.content.Context
 import android.os.Looper
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.hasScrollToNodeAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.v2.createComposeRule
@@ -9,8 +10,8 @@ import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onFirst
 import androidx.compose.ui.test.onLast
 import androidx.compose.ui.test.onNodeWithText
-import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollToNode
+import androidx.compose.ui.test.performSemanticsAction
 import androidx.core.content.edit
 import androidx.test.core.app.ApplicationProvider
 import com.github.takahirom.roborazzi.ExperimentalRoborazziApi
@@ -318,6 +319,9 @@ class BackupsTest {
     }
 
     private fun shot(name: String) {
+        // 알림은 뜬 때에 따라 있을 수도 없을 수도 있다.
+        compose.waitForIdle()
+        model.message.value = null
         compose.waitForIdle()
         captureScreenRoboImage(
             "src/test/screenshots/$name.png",
@@ -341,7 +345,8 @@ class BackupsTest {
 
     private fun click(text: String) {
         compose.waitUntil(5_000) { compose.waitForIdle(); compose.onAllNodesWithText(text).fetchSemanticsNodes().isNotEmpty() }
-        compose.onAllNodesWithText(text).onFirst().performClick()
+        // 손가락으로 누르면 안드로이드의 물결 효과가 실제 시간으로 움직여 그림이 매번 달라진다.
+        compose.onAllNodesWithText(text).onFirst().performSemanticsAction(SemanticsActions.OnClick)
     }
 
     @Test fun screens() {
@@ -364,7 +369,7 @@ class BackupsTest {
         idle { backups.pending.value != null }
         shot("backup_restore")
         // 뒤 화면에도 같은 제목이 있다.
-        compose.onAllNodesWithText("되살리기").onLast().performClick()
+        compose.onAllNodesWithText("되살리기").onLast().performSemanticsAction(SemanticsActions.OnClick)
         idle { nav.top.route == Route.Root(Tab.HOME) }
         assertTrue(store.wiki.value!!.memos.none { it.text == "이틀 뒤에 쓴 메모" })
         nav.open(Route.Backup)
