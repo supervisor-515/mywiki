@@ -521,9 +521,11 @@ class TidierTest {
         val sums = listOf(Sum("2", "5 - 3"))
         val lost = good.copy(sections = listOf(good.sections[0].copy(text = "신발을 신고 두 번 달렸다.[^$id]")) + good.sections.drop(1))
         val new = listOf(NewCategory("운동"))
-        val ai = Script(Written(listOf(lost), new, sums), Written(listOf(good), new, sums), OK)
+        val ai = Script(Written(listOf(lost), new, sums), OK)
         val done = organize(ai, "달리기")
-        assertTrue("[[신발]]" in ai.prompts[1].input.substringAfter("앞선 답의 문제"))
+        // 빠뜨린 링크와 근거 번호는 다시 묻지 않고 앱이 고친다.
+        assertEquals(listOf("write", "review"), ai.prompts.map { it.name })
+        assertEquals(emptyList<Any>(), done.report.kept)
         assertFalse("새 메모" in ai.prompts[0].input)
         assertTrue("- 신발" in ai.prompts[0].input)
         assertEquals(emptyList<String>(), done.report.problems)
@@ -542,13 +544,75 @@ class TidierTest {
         val bad = Written(listOf(WrittenDocument("달리기", "x", rewrite = true, sections = listOf(section("[[신발]]을 신고 42km를 달렸다.[^$id]", heading = "개요")))))
         val done = organize(Script(bad, bad), "달리기")
         assertTrue(done.change.documents.isEmpty() && done.report.items.isEmpty())
-        assertTrue(done.report.problems.any { "42" in it })
+        assertTrue("42" in done.report.kept.single().why)
         // 고칠 것이 없다는 답도 받아들인다.
         assertEquals(emptyList<String>(), organize(Script(Written()), "달리기").report.problems)
         // 다른 문서를 새로 만들지 못한다.
         val other = Written(listOf(WrittenDocument("새 문서", "x", sections = listOf(section("3km[^$id]", heading = "개요")))))
-        assertNull((wiki + organize(Script(other, other, OK, OK), "달리기").change).find("새 문서"))
+        organize(Script(other, other, OK), "달리기").let { made ->
+            assertNull((wiki + made.change).find("새 문서"))
+            assertTrue("3km" in (wiki + made.change).find("달리기")!!.content.body)
+        }
         wiki += wiki.setLocked(wiki.find("달리기")!!.id, true)
         assertTrue(organize(Script(), "달리기").change.documents.isEmpty())
     }
+
+    /** 6,000자가 넘고 단락이 여럿인 문서 */
+    private fun long(): String = "# 달리기\n\n머리글이다. [신발](신발.md)을 신는다.\n\n" + (1..12).joinToString("\n\n") { n ->
+        "## ${n}월 기록\n" + (1..12).joinToString("\n") { d -> "- ${n}월 ${d}일에 ${n * 100 + d}m를 달렸고 ${NAMES[n - 1]} 근처에서 쉬었다. 날씨와 몸 상태를 함께 적어 둔 줄이다." }
+    }
+
+    private fun edit(doc: Document, number: Int, change: (String) -> String) =
+        doc.sections.first { it.number.trimEnd('.') == "$number" }.let { section(change(it.lines.joinToString("\n").trim()), at = "$number", heading = it.title) }
+
+    @Test fun `긴 문서에서 몇 단락이 걸려도 나머지는 살린다`() {
+        upload(long())
+        val doc = wiki.find("달리기")!!
+        assertTrue(doc.content.size > MAX_REWRITE)
+        val good = (1..12).filter { it != 3 && it != 7 }.map { n -> edit(doc, n) { "**${NAMES[n - 1]}** 근처를 달린 달이다.\n$it" } }
+        val made = edit(doc, 3) { "$it\n- 모두 98765m였다." }
+        val lost = edit(doc, 7) { "이달에도 달렸다." }
+        val overview = section("달리기를 달마다 적어 둔 문서다.", heading = "개요")
+        val answer = Written(listOf(WrittenDocument("달리기", "x", info = listOf(InfoRow("기간", "열두 달"), InfoRow("거리", "55555m")), sections = listOf(overview) + good + made + lost)))
+        val fixed = Written(listOf(WrittenDocument("달리기", "x", sections = listOf(edit(doc, 3) { "**${NAMES[2]}**에서 쉰 달이다.\n$it" }, lost))))
+        val ai = Script(answer, fixed, OK)
+        val done = organize(ai, "달리기")
+        assertEquals(listOf("write", "repair", "review"), ai.prompts.map { it.name })
+        // 걸린 두 단락만 다시 묻는다.
+        val asked = ai.prompts[1].input.substringAfter("받아들이지 못한 단락")
+        assertTrue("98765" in asked && "at 7" in asked && "at 5" !in asked)
+        assertEquals(listOf("7월 기록"), done.report.kept.map { it.section })
+        apply(done.change)
+        val after = wiki.find("달리기")!!
+        assertEquals(listOf("개요", "1월 기록"), after.sections.filter { it.level > 0 }.take(2).map { it.title })
+        assertEquals(doc.sections.first { it.title == "7월 기록" }.lines.filter(String::isNotBlank), after.sections.first { it.title == "7월 기록" }.lines.filter(String::isNotBlank))
+        assertTrue((1..12).filter { it != 7 }.all { n -> after.sections.first { it.title == "${n}월 기록" }.lines.any { "**" in it } })
+        assertEquals(listOf(InfoRow("기간", "열두 달")), after.content.info)
+        assertTrue("[[신발]]" in after.content.body && "98765" !in after.content.body)
+        undo(done.report)
+        assertEquals(doc.content, wiki.find("달리기")!!.content)
+    }
+
+    @Test fun `검수자가 짚은 단락만 원래 글로 둔다`() {
+        upload(long())
+        val doc = wiki.find("달리기")!!
+        val parts = (1..12).map { n -> edit(doc, n) { "**${NAMES[n - 1]}** 근처에서 즐겁게 달렸다.\n$it" } }
+        val review = Review(listOf(Review.Problem("${NAMES[3]} 근처에서 즐겁게 달렸다.", "즐거웠다는 말이 없다."), Review.Problem("어디에도 없는 문장", "모르겠다")))
+        val done = organize(Script(Written(listOf(WrittenDocument("달리기", "x", sections = parts))), review), "달리기")
+        apply(done.change)
+        val after = wiki.find("달리기")!!
+        assertEquals(listOf("4월 기록"), done.report.kept.map { it.section })
+        assertEquals(1, done.report.problems.size)
+        assertEquals(11, after.sections.count { s -> s.lines.any { "즐겁게" in it } })
+        // 긴 문서를 통째로 다시 써도, 내용이 모두 있으면 받아들인다.
+        upload(long())
+        val whole = WrittenDocument("달리기", "x", rewrite = true, sections = parts.map { it.copy(at = null, text = it.text.replace("즐겁게 ", "")) }.filter { it.heading != "9월 기록" })
+        val all = organize(Script(Written(listOf(whole)), OK), "달리기")
+        apply(all.change)
+        // 빠뜨린 단락은 원래 글이 되살아난다.
+        assertTrue("- 9월 12일에 912m" in wiki.find("달리기")!!.content.body)
+        assertEquals(emptyList<Any>(), all.report.kept)
+    }
 }
+
+private val NAMES = listOf("한강", "양재천", "안양천", "탄천", "중랑천", "불광천", "홍제천", "청계천", "성내천", "도림천", "우이천", "경의선숲길")

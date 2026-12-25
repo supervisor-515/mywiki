@@ -361,8 +361,12 @@ class WikiScreenTest {
         click("5개 정리하기")
         until { model.jobs.value.size == 5 && model.jobs.value.values.none { it.state == TidyJob.State.QUEUED } }
         see("고칠 것이 없었어요")
-        see("내용이 달라질 수 있어서 그대로 두었어요")
+        see("바뀐 단락이 모두 검사에 걸려서 그대로 두었어요")
         shot("organize")
+        compose.onNodeWithContentDescription("자전거 이유 보기").performClick()
+        see("99")
+        shot("organize_why")
+        click("닫기")
         assertEquals("개요", wiki.find("수영")!!.sections.last().title)
         assertEquals(before["자전거"], wiki.find("자전거")!!.content)
         compose.onNodeWithContentDescription("수영 되돌리기").performClick()
@@ -377,7 +381,7 @@ class WikiScreenTest {
         ai.answer = { FakeAssistant.problem(ProblemKind.USAGE_LIMIT) }
         startHeavy("달리기")
         nav.open(Route.Organize)
-        click("3개만 먼저")
+        click("짧은 3개만 먼저")
         see("3개 남았어요. ChatGPT 사용 한도에 닿았어요.")
         shot("organize_limit")
         nav.root(Tab.HOME)

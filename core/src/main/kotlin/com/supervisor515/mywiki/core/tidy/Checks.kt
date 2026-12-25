@@ -39,7 +39,7 @@ private fun flat(text: String): String = KOREAN.replace(COMMA.replace(text, ""))
     }.stripTrailingZeros().toPlainString()
 }
 
-private fun digits(text: String): Set<String> =
+internal fun digits(text: String): Set<String> =
     DIGITS.findAll(DOT_DATE.replace(flat(text), "$1 $2 $3")).mapTo(HashSet()) { match ->
         val whole = match.value.substringBefore('.').trimStart('0').ifEmpty { "0" }
         val rest = match.value.substringAfter('.', "").trimEnd('0')
@@ -176,19 +176,23 @@ internal fun calculate(formula: String): BigDecimal? {
     }
 }
 
-/** 고친 문서 하나를 검사한다. */
-internal fun Edited.check(evidence: Evidence): List<String> = buildList {
+/**
+ * 고친 문서 하나를 검사한다.
+ * @param sourced 단락마다 근거 번호가 있어야 한다.
+ */
+internal fun Edited.check(evidence: Evidence, sourced: Boolean = true): List<String> = buildList {
     val title = after.title
     val known = before?.let(::facts).orEmpty().mapTo(HashSet()) { it.text.trim() }
     val limit = maxOf(after.memoIds.size, facts(after).size)
 
     val strangers = after.memoIds.filter { it !in evidence.sources && it !in before?.memoIds.orEmpty() }
     if (strangers.isNotEmpty()) add("‘$title’: 없는 메모 ${strangers.joinToString { "[^$it]" }}를 근거로 들었다.")
-    val names = NOTE.findAll(after.content.body).map { it.groupValues[1] }.toSet() - after.notes.keys - before?.notes?.keys.orEmpty() - evidence.notes
+    val names = NOTE.findAll(after.content.body).map { it.groupValues[1] }.toSet() - after.notes.keys - before?.notes?.keys.orEmpty() - evidence.notes -
+        NOTE.findAll(before?.content?.body.orEmpty()).map { it.groupValues[1] }.toSet()
     if (names.isNotEmpty()) add("‘$title’: 없는 출처 ${names.joinToString { "[^$it]" }}를 적었다.")
 
     val new = facts(after).filterNot { it.text.trim() in known }
-    for ((section, facts) in new.groupBy { it.section }) {
+    if (sourced) for ((section, facts) in new.groupBy { it.section }) {
         if (facts.any { !it.sourced && !it.about }) {
             val first = plain(facts.first { !it.sourced && !it.about }.text).trim().take(60)
             add("‘$title’: “${after.sections[section].title.ifEmpty { "첫머리" }}” 단락의 “$first”에 근거가 없다. 메모에서 온 글이면 [^번호]를 붙이고, 아니면 뺀다.")
@@ -240,7 +244,7 @@ private fun losses(before: Document, after: Document, correction: Set<Long>?): L
 }
 
 /** 이어진 두 글자의 모음. 글이 얼마나 남아 있는지 어림잡는다. */
-private fun pairs(text: String): Set<String> = text.lowercase().filter(Char::isLetterOrDigit).windowed(2).toSet()
+internal fun pairs(text: String): Set<String> = text.lowercase().filter(Char::isLetterOrDigit).windowed(2).toSet()
 
 /** 합계처럼 새로 계산해 바뀔 수 있는 숫자는 조금 있을 수 있다. 그보다 많으면 내용을 잃은 것이다. */
 private const val MAX_LOST = 5

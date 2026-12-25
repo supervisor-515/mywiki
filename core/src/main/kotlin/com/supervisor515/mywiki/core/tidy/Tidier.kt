@@ -59,6 +59,7 @@ class Tidier(private val zone: ZoneId, private val ask: suspend (Prompt) -> Answ
         val memo = if (task.docId != null) Memo(task.memoId, now, "") else wiki.memoById.getValue(task.memoId)
         val run = Run(wiki, memo, task, options, now, from, save)
         if (task.docId == null && task.wrong == null && !task.research && isDocument(memo.text)) return run.shelve()
+        if (task.docId != null) return run.organize()
         return if (task.mode == TidyMode.RAW || task.mode == TidyMode.SPELL) run.placeAsWritten() else run.rewrite()
     }
 
@@ -150,12 +151,12 @@ class Tidier(private val zone: ZoneId, private val ask: suspend (Prompt) -> Answ
                 update(progress.copy(step = TidyStep.WRITE, written = null, rewritten = false))
             }
             val documents = progress.documents.mapNotNull(wiki::find).distinctBy { it.id }
-            if ((task.wrong != null || task.docId != null) && documents.isEmpty()) return Tidied(Change(), report(null))
+            if (task.wrong != null && documents.isEmpty()) return Tidied(Change(), report(null))
             val sources = sourcesFor(documents)
             val research = progress.research
-            val prompt = Prompts.write(wiki, memo, documents, sources, progress.home, task, options, zone, research, organized)
+            val prompt = Prompts.write(wiki, memo, documents, sources, progress.home, task, options, zone, research)
             val base = documents.associate { it.id to it.rev }
-            val known = (if (task.docId != null) sources else sources + memo).associateBy { it.id }
+            val known = (sources + memo).associateBy { it.id }
 
             var raw = ""
             var written = progress.written
@@ -171,12 +172,11 @@ class Tidier(private val zone: ZoneId, private val ask: suspend (Prompt) -> Answ
                 val problems = when {
                     assembly == null -> listOf("답을 정해진 형식으로 읽을 수 없다.")
                     else -> assembly.problems + evidence.wrongSums + assembly.edited.flatMap { it.check(evidence) } +
-                        if (task.docId != null) assembly.edited.flatMap { lostLinks(it) }
-                        else if (task.wrong == null && !task.research && assembly.skipped.isEmpty()) missingFrom(memo, assembly.edited, zone) else emptyList()
+                        if (task.wrong == null && !task.research && assembly.skipped.isEmpty()) missingFrom(memo, assembly.edited, zone) else emptyList()
                 }.ifEmpty { review(assembly!!, known.values, answer) }
                 if (problems.isEmpty()) return finish(assembly!!)
                 if (progress.rewritten) {
-                    if (task.wrong != null || task.research || task.docId != null) return Tidied(Change(), report(null).copy(problems = problems))
+                    if (task.wrong != null || task.research) return Tidied(Change(), report(null).copy(problems = problems))
                     val home = task.target ?: written?.documents?.firstOrNull { wiki.find(cleanTitle(it.title))?.locked != true }?.title ?: progress.home
                     return putAsWritten(home.orEmpty(), memo.text).let { Tidied(it.change, it.report.copy(asWritten = true, problems = problems)) }
                 }
@@ -186,11 +186,75 @@ class Tidier(private val zone: ZoneId, private val ask: suspend (Prompt) -> Answ
             }
         }
 
-        /** 다시 짜면서 사라진 문서 링크. 문서끼리 이어진 것이 끊어지면 안 된다. */
-        fun lostLinks(edit: Edited): List<String> {
-            fun targets(doc: Document) = doc.links.associateBy { wiki.find(it)?.id ?: it }
-            val lost = targets(edit.before ?: return emptyList()) - targets(edit.after).keys
-            return if (lost.isEmpty()) emptyList() else listOf("‘${edit.after.title}’: 있던 링크 ${lost.values.joinToString { "[[$it]]" }}이(가) 사라졌다. 되살려라.")
+        /**
+         * 문서 하나를 다시 짠다. AI에게는 많아야 세 번 묻는다: 쓰기, 걸린 단락만 고치기, 검수.
+         * 끝까지 걸리는 단락은 원래 글로 두고 나머지는 모두 살린다.
+         */
+        suspend fun organize(): Tidied {
+            val doc = organized ?: return Tidied(Change(), report(null))
+            if (progress.step == TidyStep.FIND) update(choose())
+            if (progress.written != null && stale(wiki, progress)) update(progress.copy(step = TidyStep.WRITE, written = null, rewritten = false))
+            val sources = sourcesFor(listOf(doc))
+            val known = sources.associateBy { it.id }
+            val prompt = Prompts.write(wiki, memo, listOf(doc), sources, null, task, options, zone, null, doc)
+            val base = mapOf(doc.id to doc.rev)
+            var written = progress.written
+            if (written == null) {
+                written = parseAnswer<Written>(send(prompt)) ?: throw TidyFailed("write_format")
+                update(progress.copy(step = TidyStep.REVIEW, written = written, base = base))
+            }
+            fun Written.usable(): Written {
+                val evidence = Evidence(known, zone, shown = listOf(doc))
+                return copy(sums = sums.filter { Evidence(evidence.sources, zone, sums = listOf(it), shown = listOf(doc)).wrongSums.isEmpty() })
+            }
+            fun problemsOf(answer: Written): List<String> {
+                val assembly = assemble(answer, base.keys)
+                val evidence = Evidence(known, zone, sums = answer.sums, shown = listOf(doc))
+                return assembly.problems + assembly.edited.flatMap { it.check(evidence, sourced = false) }
+            }
+            val organizer = Organizer({ wiki.find(it)?.id ?: it }, doc, ::problemsOf)
+            val gone = ArrayList<WrittenSection>()
+            var answer = written.usable()
+            var result = organizer.salvage(answer)
+            val kept = ArrayList<TidyReport.Kept>()
+            fun keep(rejected: List<Rejected>) = rejected.mapTo(kept) { TidyReport.Kept(it.part.heading.trim(), it.problems.first()) }
+            if (result.rejected.isNotEmpty() && !progress.rewritten) {
+                val before = result.rejected
+                val again = parseAnswer<Written>(send(Prompts.repair(prompt, result.rejected)))
+                answer = organizer.repaired(answer, result.rejected, again).usable()
+                update(progress.copy(written = answer, rewritten = true))
+                gone += before.map { it.part }
+                result = organizer.salvage(answer, gone)
+                // 고친 답도 받지 못한 단락
+                val now = answer.documents.first().sections.map { it.heading.trim() }.toSet()
+                keep(before.filter { it.part.heading.trim() !in now })
+            }
+            keep(result.rejected)
+            var assembly = assemble(result.written, base.keys)
+            val notes = ArrayList<String>()
+            val found = reviewed(assembly, known.values, result.written)
+            if (found.isNotEmpty()) {
+                val current = result.written
+                val blamed = LinkedHashMap<WrittenSection, String>()
+                for (problem in found) {
+                    val parts = organizer.blamed(current, problem.sentence)
+                    parts.forEach { blamed.putIfAbsent(it, problem.why) }
+                    if (parts.isEmpty()) notes += "“${plain(problem.sentence).trim()}”: ${problem.why}"
+                }
+                // 정보상자는 어느 줄이 문제인지 알기 어려우므로, 짚은 말이 든 줄을 뺀다.
+                val draft = current.documents.first()
+                val info = draft.info.filter { row -> row in doc.content.info || found.none { plain(row.value).trim() in plain(it.sentence) } }
+                if (blamed.isNotEmpty() || info != draft.info) {
+                    kept += blamed.map { (part, why) -> TidyReport.Kept(part.heading.trim(), why) }
+                    result = organizer.salvage(current.copy(documents = listOf(draft.copy(info = info, sections = draft.sections - blamed.keys))), gone + blamed.keys)
+                    keep(result.rejected)
+                    assembly = assemble(result.written, base.keys)
+                }
+            }
+            // 여기까지 왔으면 남은 문제가 없어야 한다. 있으면 원래 글을 지킨다.
+            val left = problemsOf(result.written)
+            if (left.isNotEmpty()) return Tidied(Change(), report(null).copy(problems = left, kept = kept))
+            return finish(assembly).let { Tidied(it.change, it.report.copy(problems = notes, kept = kept.distinctBy { k -> k.section })) }
         }
 
         fun finish(assembly: Assembly): Tidied {
@@ -210,11 +274,14 @@ class Tidier(private val zone: ZoneId, private val ask: suspend (Prompt) -> Answ
             organize = task.docId != null,
         )
 
-        suspend fun review(assembly: Assembly, sources: Collection<Memo>, written: Written): List<String> {
+        suspend fun review(assembly: Assembly, sources: Collection<Memo>, written: Written): List<String> =
+            reviewed(assembly, sources, written).map { "“${plain(it.sentence).trim()}”: ${it.why}" }
+
+        suspend fun reviewed(assembly: Assembly, sources: Collection<Memo>, written: Written): List<Review.Problem> {
             if (assembly.edited.isEmpty()) return emptyList()
             val review = parseAnswer<Review>(send(Prompts.review(memo, sources, assembly.edited, task, zone, written, progress.research))) ?: throw TidyFailed("review_format")
             save(progress)
-            return review.problems.map { "“${plain(it.sentence).trim()}”: ${it.why}" }
+            return review.problems
         }
 
         /** AI에게 보여 줄 문서를 고른다. */

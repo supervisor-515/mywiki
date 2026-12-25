@@ -75,6 +75,8 @@ data class TidyReport(
     /** 검수를 넘지 못해 쓴 그대로 넣었다. */
     val asWritten: Boolean = false,
     val problems: List<String> = emptyList(),
+    /** 문서를 다시 짜면서 원래 글로 남겨 둔 단락과 까닭 */
+    val kept: List<Kept> = emptyList(),
     val undo: Undo = Undo(emptyMap()),
     val model: String = "",
     val prompt: Int = 0,
@@ -83,6 +85,9 @@ data class TidyReport(
 ) {
     @Serializable
     data class Item(val docId: Long, val n: Int, val fresh: Boolean, val undone: Boolean = false)
+
+    @Serializable
+    data class Kept(val section: String, val why: String)
 
     val live get() = items.filterNot { it.undone }
     val undone get() = items.isNotEmpty() && live.isEmpty()

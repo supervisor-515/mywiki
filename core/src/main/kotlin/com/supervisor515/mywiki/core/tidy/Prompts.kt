@@ -16,7 +16,7 @@ import java.time.format.DateTimeFormatter
 import java.util.Locale
 
 /** 프롬프트를 고칠 때마다 올린다. 결과마다 함께 적어 두어 무엇이 나아졌는지 비교한다. */
-const val PROMPT_VERSION = 2
+const val PROMPT_VERSION = 3
 
 /** AI에게 보내는 한 번의 요청 */
 class Prompt(val name: String, val instructions: String, val input: String, val schema: JsonObject?, val search: Boolean = false)
@@ -48,6 +48,7 @@ private fun rules(rules: List<String>) =
     if (rules.isEmpty()) "" else "\n\n# 사용자가 직접 고쳐 준 배치 (비슷한 메모는 이대로 따른다)\n" + rules.joinToString("\n") { "- $it" }
 
 /** 이을 수 있는 다른 문서를 몇 개까지 알려 줄지 */
+private const val MAX_PROBLEMS = 6
 private const val MAX_TITLES = 200
 
 internal object Prompts {
@@ -130,6 +131,7 @@ internal object Prompts {
                 - 새로 쓰거나 고친 단락마다 그 내용이 온 문서의 [^번호]를 붙인다. 문서에 번호가 하나뿐이면 모든 단락에 그 번호를 쓴다.
                 - "위키의 다른 문서"에 있는 주제가 글에 나오면 [[제목]]으로 잇는다. 같은 것을 가리키는 옛 이름의 링크는 [[제목|보이는 글]]로 고친다. parent도 그 목록에서 고른다.
                 - categories는 새로 고른다. 폴더 이름처럼 뜻이 흐린 분류보다 주제가 드러나는 한국어 분류가 좋다.
+                - ${if (organized.content.size > MAX_REWRITE) "이 문서는 길다. rewrite는 반드시 false로 하고, 고칠 단락만 sections에 넣는다. 이미 좋은 단락은 넣지 않으면 원래 글이 그대로 남는다. 개요가 없으면 at을 null로 해서 ‘개요’ 단락을 더한다. 내용을 다른 단락으로 옮기지 말고 그 단락 안에서 다듬는다." else "짜임을 바꿀 때는 rewrite를 true로 한다."}
                 - 이미 형식이 잘 갖춰져 고칠 것이 없으면 documents를 비운다.
             """.trimIndent()
             task.target != null -> "새 메모를 반드시 ‘${task.target}’ 문서에 녹여 넣는다."
@@ -232,6 +234,17 @@ internal object Prompts {
             - 아픔, 죽음, 이별, 다툼, 걱정, 돈 문제, 건강, 다른 사람의 사정처럼 진지한 글에는 농담을 하나도 넣지 않는다. 사람을 놀리지 않는다.
         """.trimIndent().replace("\n", "\n            ")
     }
+
+    /** 걸린 단락만 다시 쓰게 한다. 이미 받아들인 단락은 다시 묻지 않는다. */
+    fun repair(first: Prompt, rejected: List<Rejected>) = Prompt(
+        "repair",
+        first.instructions,
+        first.input + "\n\n# 네가 쓴 답에서 받아들이지 못한 단락\n" + rejected.joinToString("\n\n") { (part, problems) ->
+            "<" + (part.at?.let { "at $it, " } ?: "") + "heading ${part.heading}>\n${part.text}\n(문제)\n" + problems.take(MAX_PROBLEMS).joinToString("\n") { "- $it" }
+        } + "\n\n이 단락들만 고쳐서 sections에 담는다. at과 heading은 그대로 쓴다. 나머지 단락은 이미 받아들였으니 다시 쓰지 않는다. " +
+            "고칠 수 없는 단락은 뺀다. 그러면 원래 글이 남는다. sums에는 이 단락에 쓴 계산만 적고, info와 newCategories는 비운다.",
+        first.schema,
+    )
 
     fun rewrite(first: Prompt, answer: String, problems: List<String>) = Prompt(
         "rewrite",

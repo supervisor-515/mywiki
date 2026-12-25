@@ -110,7 +110,7 @@ internal fun Wiki.assemble(
             problems += "‘$title’ 문서에 내용이 없다."
             continue
         }
-        var sections = if (whole != null) parseSections(wiki.merged(old, whole, memo.photos).body) else merge(old, doc, jokes, problems)
+        var sections = if (whole != null) parseSections(wiki.merged(old, whole, memo.photos).body) else merge(old, doc, jokes, organize, problems)
         if (research != null) sections = sections.withSources(research, today)
         val photos = memo.photos.filter { photo -> edited.none { photo in it.after.content.body } && sections.none { s -> s.lines.any { photo in it } } }
         if (photos.isNotEmpty()) sections = sections.withPhotos(photos, memo.id)
@@ -157,12 +157,12 @@ internal fun Wiki.assemble(
 }
 
 /** 옛 단락에 새 단락을 끼워 넣는다. 사진과 출처 목록은 AI가 빠뜨려도 남긴다. */
-private fun merge(old: Document?, doc: WrittenDocument, jokes: Boolean, problems: MutableList<String>): List<Section> {
+private fun merge(old: Document?, doc: WrittenDocument, jokes: Boolean, organize: Boolean, problems: MutableList<String>): List<Section> {
     val before = old?.sections.orEmpty()
     val known = before.flatMap { it.lines }.flatMap(::sentences).mapTo(HashSet()) { it.trim() }
     val keep = before.flatMap { it.lines.zip(it.lines.kinds()) }.filter { it.second == LineKind.PHOTO || it.second == LineKind.NOTE }.map { it.first.trim() }
     val whole = doc.rewrite && old != null
-    if (whole && old.content.size > MAX_REWRITE) problems += "‘${doc.title}’ 문서는 길다. rewrite를 false로 하고 바뀐 단락만 쓴다."
+    if (whole && !organize && old.content.size > MAX_REWRITE) problems += "‘${doc.title}’ 문서는 길다. rewrite를 false로 하고 바뀐 단락만 쓴다."
     val replaced = HashMap<Int, Section>()
     val inserted = HashMap<Int, MutableList<Section>>()
     for (part in doc.sections) {
@@ -194,7 +194,12 @@ private fun merge(old: Document?, doc: WrittenDocument, jokes: Boolean, problems
             continue
         }
         val after = part.after?.takeUnless { whole }?.let { number -> before.indexOfFirst { it.level > 0 && sameNumber(it.number, number) } }
-        val place = if (after != null && after >= 0) endOf(before, after, level) else tail(before)
+        val place = when {
+            after != null && after >= 0 -> endOf(before, after, level)
+            // 개요는 맨 앞, 제목 없는 첫머리 바로 뒤에 둔다.
+            heading == "개요" -> before.indexOfFirst { it.level > 0 }.let { if (it < 0) before.size else it } - 1
+            else -> tail(before)
+        }
         inserted.getOrPut(if (whole) 0 else place, ::ArrayList) += Section(level, heading, "", lines)
     }
     if (whole) {
@@ -221,7 +226,7 @@ private fun List<Section>.withSources(research: Research, day: LocalDate): List<
 
 private val NUMBERING = Regex("""^\d{1,2}\.(\d{1,2}\.?){0,2}\s+""")
 
-private fun sameNumber(a: String, b: String) = a.trim('.', ' ') == b.trim('.', ' ')
+internal fun sameNumber(a: String, b: String) = a.trim('.', ' ') == b.trim('.', ' ')
 
 /** 앞 단락에 딸린 하위 단락까지 지난 자리에 넣는다. */
 private fun endOf(sections: List<Section>, at: Int, level: Int): Int {
