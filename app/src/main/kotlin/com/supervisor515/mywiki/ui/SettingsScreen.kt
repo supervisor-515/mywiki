@@ -63,7 +63,12 @@ fun SettingsScreen(state: ConnectionState, version: String, actions: Actions, lo
         Band()
         TidySettings(tidy, actions.setTidy)
         Band()
-        SectionCap("내 위키 보관")
+        SectionCap("내 위키")
+        val model = ui.model
+        val resolver = LocalContext.current.contentResolver
+        val file = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri -> uri?.let { model.openFile(it, resolver) { nav.open(Route.Write) } } }
+        SettingRow("문서 가져오기", sub = "써 둔 마크다운 문서를 zip으로 한꺼번에 넣어요") { file.launch(arrayOf("*/*")) }
+        SettingRow("위키 전체 정리", sub = "문서를 모두 새 위키 형식으로 다시 짜요") { nav.open(Route.Organize) }
         SettingRow("파일로 내보내기", sub = "모든 문서와 메모, 사진, 역사를 한 파일로 저장해요", onClick = actions.export)
         Band()
         SectionCap("화면")

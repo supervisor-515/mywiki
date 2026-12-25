@@ -80,7 +80,7 @@ fun WriteScreen(defaultMode: TidyMode) {
         below = {
             if (draft.isBlank && draft.title == null) Column(Modifier.screenPadding().padding(bottom = Space.x2)) {
                 Text("써 둔 문서가 있으면 통째로 붙여 넣어도 돼요. 글은 그대로 두고 자리만 찾아요.", style = type.support, color = colors.ink3)
-                TextAction("마크다운 파일 열기", Modifier.offset(x = -Space.x2), style = type.support) { file.launch(arrayOf("*/*")) }
+                TextAction("마크다운이나 zip 파일 열기", Modifier.offset(x = -Space.x2), style = type.support) { file.launch(arrayOf("*/*")) }
             }
             if (draft.photos.isNotEmpty()) Row(
                 Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = Space.x5, vertical = Space.x2),

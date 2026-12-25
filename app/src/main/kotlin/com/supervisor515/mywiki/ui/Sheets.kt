@@ -161,6 +161,10 @@ private fun MoreSheet(docId: Long) {
         nav.open(Route.Edit(docId))
     }
     if (ui.model.tidying.connected && !doc.locked) ListRow("조사해서 채우기", sub = "웹에서 찾아 출처와 함께 적어요") { nav.open(Sheet.Research(doc.title)) }
+    if (ui.model.tidying.connected && !doc.locked) ListRow("새 형식으로 다시 정리", sub = "내용은 그대로 두고 짜임을 새로 해요") {
+        ui.model.organize(listOf(docId))
+        nav.open(Route.Organize)
+    }
     ListRow("원본 메모 보기", sub = "메모 ${doc.memoIds.size}개") { nav.open(Route.Memos(docId)) }
     ListRow("분류 고치기") { nav.open(Sheet.Categories(docId)) }
     ListRow("제목 바꾸기") { nav.open(Sheet.Rename(docId)) }

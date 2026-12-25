@@ -91,6 +91,9 @@ class TidyNotice(private val context: Context) {
     companion object {
         const val ACTION_RESULT = "com.supervisor515.mywiki.RESULT"
         const val EXTRA_MEMO = "memo"
+
+        /** 메모 대신 이 번호면 전체 정리의 결과다. */
+        const val ORGANIZED = -1L
         private const val CHANNEL = "tidy"
 
         fun needsPermission(context: Context) = android.os.Build.VERSION.SDK_INT >= 33 &&

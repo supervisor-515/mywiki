@@ -143,6 +143,7 @@ abstract class WikiDao {
 
     @Upsert abstract suspend fun putJobs(rows: List<TidyRow>)
     @Query("DELETE FROM tidy WHERE memoId = :memoId") protected abstract suspend fun dropJob(memoId: Long)
+    @Query("DELETE FROM tidy WHERE memoId IN (:memoIds)") abstract suspend fun dropJobs(memoIds: List<Long>)
     @Insert protected abstract suspend fun addRule(row: RuleRow)
 
     @Transaction

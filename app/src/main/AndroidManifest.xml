@@ -33,6 +33,8 @@
                 <data android:mimeType="image/*" />
                 <!-- .md 파일의 종류를 모르는 파일 앱이 많다. -->
                 <data android:mimeType="application/octet-stream" />
+                <data android:mimeType="application/zip" />
+                <data android:mimeType="application/x-zip-compressed" />
             </intent-filter>
             <intent-filter>
                 <action android:name="android.intent.action.SEND_MULTIPLE" />

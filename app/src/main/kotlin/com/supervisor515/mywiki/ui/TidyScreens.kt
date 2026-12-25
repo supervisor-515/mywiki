@@ -110,7 +110,15 @@ fun TidyJob.headline(wiki: Wiki): String {
     }
 }
 
-private fun Hold?.reason() = when (this) {
+/** 끝났다고 알릴 말. 알릴 것이 없으면 null */
+fun TidyJob.news(wiki: Wiki, jobs: Map<Long, TidyJob>): String? = when {
+    // 문서를 다시 짜는 일은 하나하나 알리지 않고 모두 끝났을 때만 알린다.
+    task.docId != null -> "문서 정리를 마쳤어요".takeIf { jobs.values.none { it.task.docId != null && it.state == TidyJob.State.QUEUED } }
+    task.wrong != null && report?.items.isNullOrEmpty() -> null
+    else -> headline(wiki)
+}
+
+internal fun Hold?.reason() = when (this) {
     Hold.OFFLINE -> "인터넷이 연결되면 정리할게요."
     Hold.SIGNED_OUT -> "ChatGPT를 연결하면 정리할게요."
     Hold.NOT_ALLOWED -> "앱에서 ChatGPT 요금제를 쓰도록 허용하면 정리할게요."
@@ -126,18 +134,25 @@ fun TidyBanner() {
     val model = ui.model
     val status by model.tidying.status.collectAsStateWithLifecycle()
     val jobs by model.jobs.collectAsStateWithLifecycle()
-    val queued = jobs.values.count { it.state == TidyJob.State.QUEUED }
-    if (queued == 0) return
+    val (documents, memos) = jobs.values.filter { it.state == TidyJob.State.QUEUED }.partition { it.task.docId != null }
+    if (documents.isEmpty() && memos.isEmpty()) return
     val running = status.memoId
+    // 메모가 먼저다. 메모가 없을 때만 문서 정리를 알린다.
+    val organizing = memos.isEmpty()
     Column(Modifier.screenPadding().padding(vertical = Space.x2).fillMaxWidth().background(colors.fill, Corner).padding(start = Space.x2, top = Space.x3, bottom = Space.x1)) {
         Text(
-            if (status.hold == null && running != null) "메모를 정리하고 있어요. ${STEPS[status.step.ordinal]}"
-            else "메모 ${queued}개는 저장했어요. ${status.hold.reason()}",
+            when {
+                organizing && status.hold == null -> "문서를 새 형식으로 정리하고 있어요. ${documents.size}개 남았어요."
+                organizing -> "정리할 문서가 ${documents.size}개 남았어요. ${status.hold.reason()}"
+                status.hold == null && running != null -> "메모를 정리하고 있어요. ${STEPS[status.step.ordinal]}"
+                else -> "메모 ${memos.size}개는 저장했어요. ${status.hold.reason()}"
+            },
             Modifier.padding(start = Space.x2, end = Space.x4).semantics { liveRegion = LiveRegionMode.Polite }, style = type.support, color = colors.ink,
         )
         Row {
             when (status.hold) {
-                null -> if (running != null) TextAction("메모 보기", style = type.support) { ui.nav.open(Route.Saved(running)) }
+                null -> if (organizing) TextAction("진행 보기", style = type.support) { ui.nav.open(Route.Organize) }
+                else if (running != null && running > 0) TextAction("메모 보기", style = type.support) { ui.nav.open(Route.Saved(running)) }
                 Hold.SIGNED_OUT, Hold.NOT_ALLOWED -> TextAction("연결하기", style = type.support) { ui.nav.root(Tab.SETTINGS) }
                 else -> TextAction("다시 시도", style = type.support, onClick = model::retryTidying)
             }
@@ -249,7 +264,7 @@ private fun Outcome(memo: Memo, job: TidyJob) {
 private fun Note(text: String) = Text(text, Modifier.screenPadding().padding(top = Space.x3), style = type.support, color = colors.ink2)
 
 /** 정리한 뒤에 다시 고친 문서가 있으면 먼저 묻는다. */
-private fun WikiUi.undoTidy(memoId: Long, job: TidyJob, docIds: Set<Long>) {
+internal fun WikiUi.undoTidy(memoId: Long, job: TidyJob, docIds: Set<Long>) {
     val changed = job.report?.changedSince(wiki).orEmpty().filter { it.docId in docIds }
     if (changed.isEmpty()) model.undoTidy(memoId, docIds) else nav.open(Sheet.Conflict(memoId, docIds.toList()))
 }

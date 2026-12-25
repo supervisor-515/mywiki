@@ -113,6 +113,7 @@ fun MainScreen(
                         Screens(connection, version, actions, look, tidy, lab)
                         SheetHost(tidy.mode)
                         TidyNews()
+                        ImportDialog()
                     }
                     connection.account is AccountState.SignedOut -> Welcome(actions)
                 }
@@ -130,10 +131,9 @@ private fun TidyNews() {
         val model = ui.value.model
         model.tidying.finished.collect { memoId ->
             val job = model.jobs.value[memoId] ?: return@collect
-            val quiet = job.task.wrong != null && job.report?.items.isNullOrEmpty()
-            if (ui.value.nav.top.route != Route.Saved(memoId) && !quiet) {
-                model.message.value = Message(job.headline(model.wiki.value ?: return@collect), result = memoId)
-            }
+            val here = if (job.task.docId != null) Route.Organize else Route.Saved(memoId)
+            val news = job.news(model.wiki.value ?: return@collect, model.jobs.value) ?: return@collect
+            if (ui.value.nav.top.route != here) model.message.value = Message(news, result = memoId)
         }
     }
 }
@@ -215,6 +215,7 @@ private fun Screen(
         Route.Write -> WriteScreen(tidy.mode)
         is Route.Edit -> EditScreen(route)
         is Route.Saved -> SavedScreen(route.memoId)
+        Route.Organize -> page("위키 전체 정리") { OrganizeScreen() }
         Route.Lab -> page("품질 시험") { lab?.let { LabScreen(it, actions.share) } }
     }
 }
@@ -251,7 +252,7 @@ fun MessageBar(modifier: Modifier = Modifier) {
         message.undo?.let { TextAction(message.undoLabel, color = colors.bg, style = type.item) { model.undo(message) } }
         message.result?.let { id -> TextAction("보기", color = colors.bg, style = type.item) {
             model.message.value = null
-            nav.open(Route.Saved(id))
+            nav.open(if (id < 0) Route.Organize else Route.Saved(id))
         } }
     }
 }

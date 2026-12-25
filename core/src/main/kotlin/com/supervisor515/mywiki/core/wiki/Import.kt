@@ -1,5 +1,7 @@
 package com.supervisor515.mywiki.core.wiki
 
+import java.net.URLDecoder
+
 /** 통째로 붙여 넣은 문서. 글은 한 글자도 줄이지 않고 이 앱의 문법으로만 바꾼다. */
 class Imported(
     /** 문서에 제목이 없으면 null */
@@ -33,7 +35,9 @@ fun isDocument(text: String): Boolean {
 
 /** @param memoId 이 글을 담은 메모. 첫 문단 끝에 근거로 남긴다. */
 fun readDocument(text: String, memoId: Long): Imported {
-    val file = FILE.find(text)?.groupValues?.get(1)?.let(::slug)
+    val path = FILE.matchAt(text, 0)?.groupValues?.get(1)
+    val file = path?.let { slug(it) }
+    val folder = path?.substringBeforeLast('/', "").orEmpty()
     val source = text.replace("\r\n", "\n").removePrefix("\uFEFF").outsideCode { COMMENT.replace(it, "") }.split('\n')
     var title: String? = null
     var headed = false
@@ -45,7 +49,7 @@ fun readDocument(text: String, memoId: Long): Imported {
             return@forEach
         }
         if (RULE.matches(raw)) return@forEach
-        val line = DIGIT_NOTE.replace(linked(raw.trimEnd()), "[^주$1]").replace("](photo:", "] (photo:")
+        val line = DIGIT_NOTE.replace(linked(raw.trimEnd(), folder), "[^주$1]").replace("](photo:", "] (photo:")
         if (kind != LineKind.HEADING) {
             if (parent == null && !headed && "상위 문서" in line) {
                 parent = LINK.find(line.substringAfter("상위 문서"))?.groupValues?.get(1)
@@ -91,19 +95,27 @@ private fun squeeze(lines: List<String>): List<String> {
 private fun String.outsideCode(change: (String) -> String): String =
     split(Regex("""(?m)(?=^\s*```)""")).mapIndexed { i, part -> if (i % 2 == 0) change(part) else part }.joinToString("")
 
-private fun slug(path: String): String? {
-    val parts = path.substringBefore('#').split('/').filter { it.isNotEmpty() && it != "." && it != ".." }
-    val name = parts.lastOrNull()?.removeSuffix(".md") ?: return null
+/** @param folder 이 주소를 적은 파일이 있는 폴더. 모르면 빈 글 */
+private fun slug(path: String, folder: String = ""): String? {
+    val parts = ArrayList(folder.split('/').filter { it.isNotEmpty() })
+    val link = path.substringBefore('#')
+    val decoded = if ('%' in link) runCatching { URLDecoder.decode(link.replace("+", "%2B"), "UTF-8") }.getOrDefault(link) else link
+    for (part in decoded.split('/')) when (part) {
+        "", "." -> {}
+        ".." -> parts.removeLastOrNull()
+        else -> parts += part
+    }
+    val name = parts.lastOrNull()?.replace(DOCUMENT, "") ?: return null
     // 폴더의 대문은 폴더 이름으로 부른다.
     return (if (name.equals("README", true) || name.equals("index", true)) parts.getOrNull(parts.size - 2) else name)?.let(::cleanTitle)?.ifEmpty { null }
 }
 
 /** 다른 파일을 가리키는 링크를 문서 링크로 바꾼다. */
-private fun linked(line: String): String = MD_LINK.replace(line) { match ->
+private fun linked(line: String, folder: String): String = MD_LINK.replace(line) { match ->
     val text = match.groupValues[1]
     val path = match.groupValues[2]
     val shown = plain(text).replace(Regex("""[\[\]|]"""), "").trim()
     if (!path.substringBefore('#').endsWith(".md") && !path.endsWith("/")) return@replace text
-    val target = slug(path) ?: cleanTitle(shown)
+    val target = slug(path, folder) ?: cleanTitle(shown)
     if (target.isEmpty()) text else if (target == shown || shown.isEmpty()) "[[$target]]" else "[[$target|$shown]]"
 }

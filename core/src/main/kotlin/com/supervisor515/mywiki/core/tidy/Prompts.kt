@@ -34,6 +34,7 @@ private fun Wiki.showCategories(): String {
     val seen = HashSet<String>()
     fun visit(parent: String?, depth: Int) {
         for (category in children(parent)) {
+            if (countIn(category.name) == 0) continue
             if (!seen.add(category.name)) continue
             lines += "  ".repeat(depth) + "- ${category.name}" + if (category.description.isEmpty()) "" else ": ${category.description}"
             visit(category.name, depth + 1)
@@ -45,6 +46,9 @@ private fun Wiki.showCategories(): String {
 
 private fun rules(rules: List<String>) =
     if (rules.isEmpty()) "" else "\n\n# 사용자가 직접 고쳐 준 배치 (비슷한 메모는 이대로 따른다)\n" + rules.joinToString("\n") { "- $it" }
+
+/** 이을 수 있는 다른 문서를 몇 개까지 알려 줄지 */
+private const val MAX_TITLES = 200
 
 internal object Prompts {
     fun find(wiki: Wiki, memo: Memo, candidates: List<Document>, options: TidyOptions, zone: ZoneId) = Prompt(
@@ -104,7 +108,7 @@ internal object Prompts {
 
     fun write(
         wiki: Wiki, memo: Memo, documents: List<Document>, sources: List<Memo>,
-        home: String?, task: TidyTask, options: TidyOptions, zone: ZoneId, research: Research? = null,
+        home: String?, task: TidyTask, options: TidyOptions, zone: ZoneId, research: Research? = null, organized: Document? = null,
     ): Prompt {
         val tone = if (task.mode == TidyMode.SERIOUS) Tone.MILD else options.tone
         val job = when {
@@ -118,11 +122,21 @@ internal object Prompts {
                 - 사용자가 겪은 일과 느낌은 메모에서만 온다. 자료에 있는 평가를 사용자의 평가로 쓰지 않는다.
                 - 이미 있는 내용은 지우지 않는다. 자료와 다르면 둘 다 쓰고 무엇이 다른지 밝힌다.
             """.trimIndent()
+            organized != null -> """
+                새 메모는 없다. 이미 있는 ‘${organized.title}’ 문서 하나를 이 위키의 형식에 맞게 다시 짠다. 다른 곳에서 쓰다가 옮겨 온 문서라 짜임이 제각각이다.
+                - 문서에 있는 내용은 하나도 버리거나 줄이지 않는다. 요약으로 바꿔치기하지 않는다. 숫자, 날짜, 이름, 주소, [[링크]], 할 일, 출처를 모두 남긴다.
+                - 첫 단락 ‘개요’, 정보상자, 주제에 맞는 단락 순서, 하위 단락을 갖춘다. 글에 흩어진 되풀이 기록과 비교는 표로 모으고, 표에서 읽히는 흐름은 문장으로 쓴다. 이미 좋은 표와 글은 그대로 옮긴다.
+                - 에이전트에게 하는 지시나 파일 경로처럼 글을 관리하려고 적은 말도 지우지 말고 ‘관리 메모’ 같은 마지막 단락으로 옮긴다.
+                - 새로 쓰거나 고친 단락마다 그 내용이 온 문서의 [^번호]를 붙인다. 문서에 번호가 하나뿐이면 모든 단락에 그 번호를 쓴다.
+                - "위키의 다른 문서"에 있는 주제가 글에 나오면 [[제목]]으로 잇는다. 같은 것을 가리키는 옛 이름의 링크는 [[제목|보이는 글]]로 고친다. parent도 그 목록에서 고른다.
+                - categories는 새로 고른다. 폴더 이름처럼 뜻이 흐린 분류보다 주제가 드러나는 한국어 분류가 좋다.
+                - 이미 형식이 잘 갖춰져 고칠 것이 없으면 documents를 비운다.
+            """.trimIndent()
             task.target != null -> "새 메모를 반드시 ‘${task.target}’ 문서에 녹여 넣는다."
             home != null -> "새 메모는 ‘$home’ 문서에 넣는 것이 알맞아 보인다. 문서를 읽어 보고 더 알맞은 곳이 있으면 바꿔도 된다."
             else -> "새 메모가 들어갈 문서를 고른다. 알맞은 문서가 없을 때만 새로 만든다."
         }
-        val neighbours = if (options.near && task.wrong == null && research == null) {
+        val neighbours = if (options.near && task.wrong == null && research == null && organized == null) {
             "새 메모 때문에 낡거나 틀려진 글, 합계, 목록, 비교표가 다른 문서에 있으면 그 문서도 고친다. 고칠 까닭이 없는 문서는 넣지 않는다."
         } else if (task.wrong == null) "문서는 하나만 고친다." else ""
         return Prompt(
@@ -192,10 +206,14 @@ internal object Prompts {
             - $DATA_RULE
             """.trimIndent().replace(Regex("""\n{3,}"""), "\n\n"),
             buildString {
-                append(if (research == null) "# 새 메모\n${memo.show(zone)}" else "# 사용자가 조사하라고 한 것\n${memo.text.trim()}\n\n# 웹에서 조사한 자료\n${research.text}")
+                append(if (organized != null) "# 할 일\n‘${organized.title}’ 문서를 다시 짠다." else if (research == null) "# 새 메모\n${memo.show(zone)}" else "# 사용자가 조사하라고 한 것\n${memo.text.trim()}\n\n# 웹에서 조사한 자료\n${research.text}")
                 task.wrong?.let { append("\n\n# 사용자가 틀렸다고 한 문장\n${plain(it).trim()}") }
                 append("\n\n# 분류\n${wiki.showCategories()}")
                 append(rules(options.rules))
+                if (organized != null) append(
+                    "\n\n# 위키의 다른 문서\n" + wiki.near(organized.title + "\n" + organized.bodyText().take(3_000), MAX_TITLES + 1).filter { it.id != organized.id }
+                        .joinToString("\n") { "- " + (listOf(it.title) + wiki.aliasesOf(it).take(3)).joinToString(" = ") }.ifEmpty { "(없음)" },
+                )
                 append("\n\n# 문서\n")
                 append(documents.joinToString("\n\n") { it.show(wiki) }.ifEmpty { "(아직 없음)" })
                 if (sources.isNotEmpty()) append("\n\n# 문서의 근거가 된 옛 메모\n" + sources.joinToString("\n\n") { it.show(zone) })
@@ -232,7 +250,7 @@ internal object Prompts {
         - 지어낸 사실: 메모와 옛 문서 어디에도 없는 내용. 상식으로 맞는 말이라도 없으면 문제다. 메모에 없는 까닭을 짐작해 쓴 것도 문제다.
         - 바뀐 사실: 주어, 원인, 순서, 횟수, 날짜, 정도가 다르다. 의견을 사실로, 계획을 한 일로 바꾼 것도 문제다. 표의 칸이 서로 뒤바뀐 것도 문제다.
         - 틀린 계산: 합계, 평균, 비율, 기간, 순위, "가장 많다"나 "늘었다" 같은 비교가 실제 값과 다르다.
-        - 빠진 사실: ${if (research == null) "새 메모에 있는 사실이 고친 문서 어디에도 없다. " else ""}고치기 전 문서에 있던 사실이 사라졌다.
+        - 빠진 사실: ${if (research == null && task.docId == null) "새 메모에 있는 사실이 고친 문서 어디에도 없다. " else ""}고치기 전 문서에 있던 사실이 사라졌다.
         - 사실처럼 보이는 농담: ~~ ~~ 안의 말을 사실로 믿을 만하거나, 진지한 메모에 농담을 넣었다.
 
         문제가 아닌 것
@@ -243,7 +261,7 @@ internal object Prompts {
         $DATA_RULE
         """.trimIndent(),
         buildString {
-            append(if (research == null) "# 새 메모\n${memo.show(zone)}" else "# 웹에서 조사한 자료\n${research.text}")
+            append(if (task.docId != null) "# 한 일\n새 메모 없이, 있던 문서의 짜임만 새로 했다. 고치기 전 글이 유일한 근거다. 새로운 사실이 있으면 모두 문제다." else if (research == null) "# 새 메모\n${memo.show(zone)}" else "# 웹에서 조사한 자료\n${research.text}")
             task.wrong?.let { append("\n(이 메모는 “${plain(it).trim()}”라는 옛 내용을 바로잡은 것이다. 새 메모의 사실이 문서에 없어도 문제가 아니다)") }
             val cited = edited.flatMapTo(HashSet()) { e -> changed(e).flatMap(::refsIn) }
             val old = sources.filter { it.id != memo.id && it.id in cited }

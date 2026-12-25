@@ -66,7 +66,8 @@ internal fun Wiki.categoryTree(): List<Pair<Category, Int>> {
     }
     children(null).forEach { visit(it, 0) }
     categories.values.forEach { visit(it, 0) }
-    return rows.values.toList()
+    // 문서가 모두 떠난 분류는 보여 주지 않는다.
+    return rows.values.filter { countIn(it.first.name) > 0 }
 }
 
 @Composable
@@ -75,7 +76,7 @@ fun CategoryScreen(name: String) {
     val wiki = ui.wiki
     val category = wiki.categories[name]
     val documents = wiki.documentsIn(name)
-    val children = wiki.children(name)
+    val children = wiki.children(name).filter { wiki.countIn(it.name) > 0 }
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = Space.x6)) {
         item {
             category?.parent?.let { parent ->

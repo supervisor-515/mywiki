@@ -55,6 +55,7 @@ internal class Assembly(
  * @param target 꼭 고쳐야 하는 문서의 제목
  * @param near 거짓이면 문서를 하나만 고친다.
  * @param free 이 메모를 근거로 쓴 문장이 없어도 된다.
+ * @param organize 있는 문서를 다시 짜는 일이다. 고칠 것이 없으면 그대로 두어도 되고, 분류도 다시 고른다.
  * @param whole 통째로 올린 문서. 글은 AI의 답이 아니라 여기서 온다.
  */
 internal fun Wiki.assemble(
@@ -69,6 +70,7 @@ internal fun Wiki.assemble(
     today: LocalDate,
     whole: Imported? = null,
     research: Research? = null,
+    organize: Boolean = false,
 ): Assembly {
     val problems = ArrayList<String>()
     val skipped = ArrayList<String>()
@@ -113,7 +115,8 @@ internal fun Wiki.assemble(
         val photos = memo.photos.filter { photo -> edited.none { photo in it.after.content.body } && sections.none { s -> s.lines.any { photo in it } } }
         if (photos.isNotEmpty()) sections = sections.withPhotos(photos, memo.id)
         val content = Content(
-            categories = old?.content?.categories?.ifEmpty { null } ?: tree.accept(doc.categories),
+            categories = if (organize) tree.accept(doc.categories).ifEmpty { old?.content?.categories.orEmpty() }
+            else old?.content?.categories?.ifEmpty { null } ?: tree.accept(doc.categories),
             info = if (whole != null) wiki.merged(old, whole, emptyList()).info else doc.info.map { InfoRow(oneLine(it.name), oneLine(it.value)) }.filter { it.name.isNotEmpty() && it.value.isNotEmpty() }
                 .ifEmpty { old?.content?.info.orEmpty() },
             body = sections.toBody(),
@@ -149,7 +152,7 @@ internal fun Wiki.assemble(
 
     val main = edited.firstOrNull { memo.id in it.after.memoIds }
     if (main == null && !free && skipped.isEmpty()) problems += "이 메모를 근거로 쓴 글이 없다. 메모에서 온 문단과 표에 [^${memo.id}]를 붙인다."
-    if (target != null && edited.none { it.after.title == target } && target !in skipped) problems += "‘$target’ 문서를 고치지 않았다. 메모는 이 문서에 넣어야 한다."
+    if (target != null && !organize && edited.none { it.after.title == target } && target !in skipped) problems += "‘$target’ 문서를 고치지 않았다. 메모는 이 문서에 넣어야 한다."
     return Assembly(total, edited, skipped, problems)
 }
 

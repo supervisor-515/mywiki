@@ -111,8 +111,13 @@ class Tidying(
         }.also { running = it }
     }
 
-    private fun next(): TidyJob? =
-        store.jobs.value.values.filter { it.state == TidyJob.State.QUEUED }.minByOrNull { it.task.memoId }
+    /** 새 메모가 먼저다. 문서를 다시 짜는 일은 하위 문서부터 해서, 묶는 문서가 정리된 것을 보게 한다. */
+    private fun next(): TidyJob? {
+        val queued = store.jobs.value.values.filter { it.state == TidyJob.State.QUEUED }
+        queued.filter { it.task.docId == null }.minByOrNull { it.task.memoId }?.let { return it }
+        val parents = store.wiki.value!!.documents.mapNotNullTo(HashSet()) { it.parentId }
+        return queued.minWithOrNull(compareBy({ it.task.docId in parents }, { it.task.docId }))
+    }
 
     private suspend fun drain() {
         store.load()
@@ -172,7 +177,7 @@ class Tidying(
     private suspend fun tidy(job: TidyJob) {
         val id = job.task.memoId
         val wiki = store.wiki.value!!
-        if (id !in wiki.memoById) {
+        if (if (job.task.docId != null) job.task.docId !in wiki.byId else id !in wiki.memoById) {
             fail(job, "no_memo")
             return
         }

@@ -20,7 +20,7 @@ import com.supervisor515.mywiki.tidy.Online
 import com.supervisor515.mywiki.tidy.TidyNotice
 import com.supervisor515.mywiki.tidy.TidyWorker
 import com.supervisor515.mywiki.tidy.Tidying
-import com.supervisor515.mywiki.ui.headline
+import com.supervisor515.mywiki.ui.news
 import java.io.File
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.CoroutineScope
@@ -84,7 +84,8 @@ class AppContainer(app: Application) {
             tidying.finished.collect { memoId ->
                 val wiki = model.wiki.value ?: return@collect
                 val job = model.jobs.value[memoId] ?: return@collect
-                if (!visible && prefs.tidy.value.notify) notice.show(memoId, job.headline(wiki))
+                val news = job.news(wiki, model.jobs.value) ?: return@collect
+                if (!visible && prefs.tidy.value.notify) notice.show(if (job.task.docId != null) TidyNotice.ORGANIZED else memoId, news)
             }
         }
     }

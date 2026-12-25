@@ -55,9 +55,10 @@ class Tidier(private val zone: ZoneId, private val ask: suspend (Prompt) -> Answ
         from: TidyProgress = TidyProgress(),
         save: suspend (TidyProgress) -> Unit = {},
     ): Tidied {
-        val memo = wiki.memoById.getValue(task.memoId)
+        // 문서를 다시 짜는 일에는 메모가 없다.
+        val memo = if (task.docId != null) Memo(task.memoId, now, "") else wiki.memoById.getValue(task.memoId)
         val run = Run(wiki, memo, task, options, now, from, save)
-        if (task.wrong == null && !task.research && isDocument(memo.text)) return run.shelve()
+        if (task.docId == null && task.wrong == null && !task.research && isDocument(memo.text)) return run.shelve()
         return if (task.mode == TidyMode.RAW || task.mode == TidyMode.SPELL) run.placeAsWritten() else run.rewrite()
     }
 
@@ -69,6 +70,9 @@ class Tidier(private val zone: ZoneId, private val ask: suspend (Prompt) -> Answ
             progress = next
             save(next)
         }
+
+        /** 다시 짤 문서 */
+        private val organized = task.docId?.let(wiki.byId::get)?.takeUnless { it.gone || it.locked }
 
         private val today: LocalDate = Instant.ofEpochMilli(now).atZone(zone).toLocalDate()
 
@@ -146,12 +150,12 @@ class Tidier(private val zone: ZoneId, private val ask: suspend (Prompt) -> Answ
                 update(progress.copy(step = TidyStep.WRITE, written = null, rewritten = false))
             }
             val documents = progress.documents.mapNotNull(wiki::find).distinctBy { it.id }
-            if (task.wrong != null && documents.isEmpty()) return Tidied(Change(), report(null))
+            if ((task.wrong != null || task.docId != null) && documents.isEmpty()) return Tidied(Change(), report(null))
             val sources = sourcesFor(documents)
             val research = progress.research
-            val prompt = Prompts.write(wiki, memo, documents, sources, progress.home, task, options, zone, research)
+            val prompt = Prompts.write(wiki, memo, documents, sources, progress.home, task, options, zone, research, organized)
             val base = documents.associate { it.id to it.rev }
-            val known = (sources + memo).associateBy { it.id }
+            val known = (if (task.docId != null) sources else sources + memo).associateBy { it.id }
 
             var raw = ""
             var written = progress.written
@@ -167,11 +171,12 @@ class Tidier(private val zone: ZoneId, private val ask: suspend (Prompt) -> Answ
                 val problems = when {
                     assembly == null -> listOf("답을 정해진 형식으로 읽을 수 없다.")
                     else -> assembly.problems + evidence.wrongSums + assembly.edited.flatMap { it.check(evidence) } +
-                        if (task.wrong == null && !task.research && assembly.skipped.isEmpty()) missingFrom(memo, assembly.edited, zone) else emptyList()
+                        if (task.docId != null) assembly.edited.flatMap { lostLinks(it) }
+                        else if (task.wrong == null && !task.research && assembly.skipped.isEmpty()) missingFrom(memo, assembly.edited, zone) else emptyList()
                 }.ifEmpty { review(assembly!!, known.values, answer) }
                 if (problems.isEmpty()) return finish(assembly!!)
                 if (progress.rewritten) {
-                    if (task.wrong != null || task.research) return Tidied(Change(), report(null).copy(problems = problems))
+                    if (task.wrong != null || task.research || task.docId != null) return Tidied(Change(), report(null).copy(problems = problems))
                     val home = task.target ?: written?.documents?.firstOrNull { wiki.find(cleanTitle(it.title))?.locked != true }?.title ?: progress.home
                     return putAsWritten(home.orEmpty(), memo.text).let { Tidied(it.change, it.report.copy(asWritten = true, problems = problems)) }
                 }
@@ -179,6 +184,13 @@ class Tidier(private val zone: ZoneId, private val ask: suspend (Prompt) -> Answ
                 written = parseAnswer(raw)
                 update(progress.copy(written = written, rewritten = true))
             }
+        }
+
+        /** 다시 짜면서 사라진 문서 링크. 문서끼리 이어진 것이 끊어지면 안 된다. */
+        fun lostLinks(edit: Edited): List<String> {
+            fun targets(doc: Document) = doc.links.associateBy { wiki.find(it)?.id ?: it }
+            val lost = targets(edit.before ?: return emptyList()) - targets(edit.after).keys
+            return if (lost.isEmpty()) emptyList() else listOf("‘${edit.after.title}’: 있던 링크 ${lost.values.joinToString { "[[$it]]" }}이(가) 사라졌다. 되살려라.")
         }
 
         fun finish(assembly: Assembly): Tidied {
@@ -192,9 +204,10 @@ class Tidier(private val zone: ZoneId, private val ask: suspend (Prompt) -> Answ
         fun assemble(written: Written, shown: Set<Long>, whole: Imported? = null) = wiki.assemble(
             memo, written, shown, now = now, today = today, whole = whole, research = progress.research,
             jokes = options.tone != Tone.MILD && task.mode != TidyMode.SERIOUS,
-            target = task.target.takeIf { task.wrong == null }?.let { wiki.find(it)?.title ?: cleanTitle(it) },
-            near = !task.research && (options.near || task.wrong != null),
-            free = task.wrong != null || task.research,
+            target = organized?.title ?: task.target.takeIf { task.wrong == null }?.let { wiki.find(it)?.title ?: cleanTitle(it) },
+            near = !task.research && task.docId == null && (options.near || task.wrong != null),
+            free = task.wrong != null || task.research || task.docId != null,
+            organize = task.docId != null,
         )
 
         suspend fun review(assembly: Assembly, sources: Collection<Memo>, written: Written): List<String> {
@@ -206,6 +219,7 @@ class Tidier(private val zone: ZoneId, private val ask: suspend (Prompt) -> Answ
 
         /** AI에게 보여 줄 문서를 고른다. */
         suspend fun choose(): TidyProgress {
+            if (task.docId != null) return progress.copy(step = TidyStep.WRITE, documents = listOfNotNull(organized?.title))
             if (task.research) {
                 val target = task.target!!
                 val found = answer(Prompts.research(wiki.find(target), target, memo.text, today))

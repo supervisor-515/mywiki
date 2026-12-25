@@ -48,7 +48,10 @@ fun Wiki.newMemo(text: String, photos: List<String>, now: Long): Memo {
 fun Wiki.saveMemo(text: String, photos: List<String>, now: Long) = Change(memos = listOf(newMemo(text, photos, now)))
 
 /** 메모를 쓴 그대로 [title] 문서에 넣는다. 없는 문서면 새로 만든다. */
-fun Wiki.place(memo: Memo, title: String, now: Long, by: Editor = Editor.ME): Change {
+fun Wiki.place(memo: Memo, title: String, now: Long, by: Editor = Editor.ME): Change = place(memo, title, now, by, emptyList())
+
+/** @param categories 통째로 올린 문서에 분류가 없을 때 붙일 분류 */
+internal fun Wiki.place(memo: Memo, title: String, now: Long, by: Editor, categories: List<String>): Change {
     val name = cleanTitle(title)
     if (name.isEmpty()) throw EditRefused(EditRefused.Reason.TITLE_EMPTY)
     val photos = memo.photos.map { "![사진](photo:$it)" }
@@ -56,7 +59,7 @@ fun Wiki.place(memo: Memo, title: String, now: Long, by: Editor = Editor.ME): Ch
     val whole = if (isDocument(memo.text)) readDocument(memo.text, memo.id) else null
     val lines = memo.text.split('\n').filter { it.isNotBlank() }.map { asWritten(it) + "[^${memo.id}]" } + photos
     val change = if (whole != null) {
-        val content = merged(doc, whole, memo.photos)
+        val content = merged(doc, whole, memo.photos).let { if (it.categories.isEmpty()) it.copy(categories = categories) else it }
         val made = if (doc == null) create(name, by, "문서를 새로 만듦", content, now) else revise(doc, by, "올린 글을 옮김", content, now)
         made + (this + made).connect(made.documents.single(), whole.parent, listOfNotNull(whole.alias))
     } else if (doc == null) {

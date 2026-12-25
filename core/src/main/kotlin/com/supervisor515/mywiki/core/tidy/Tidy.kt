@@ -28,11 +28,17 @@ enum class TidyMode {
  * @property target 넣을 문서가 정해져 있으면 그 제목
  * @property wrong 사용자가 틀렸다고 한 문장. 있으면 메모는 이미 문서에 들어 있고, 다른 문서의 같은 내용만 고친다.
  * @property research 메모에 적힌 것을 웹에서 찾아 [target] 문서를 채운다. 사용자가 시켰을 때만 쓴다.
+ * @property docId 메모 없이 이 문서 하나를 위키의 형식으로 다시 짠다. 이때 [memoId]는 문서 번호의 음수다.
  */
 @Serializable
 data class TidyTask(
     val memoId: Long, val mode: TidyMode, val target: String? = null, val wrong: String? = null, val research: Boolean = false,
-)
+    val docId: Long? = null,
+) {
+    companion object {
+        fun organize(docId: Long) = TidyTask(-docId, TidyMode.AUTO, docId = docId)
+    }
+}
 
 /**
  * @property near 메모가 들어갈 문서 말고 이웃 문서도 고친다.

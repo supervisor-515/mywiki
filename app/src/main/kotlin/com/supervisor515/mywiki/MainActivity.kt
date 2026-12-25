@@ -107,7 +107,7 @@ class MainActivity : ComponentActivity() {
                 openResult.value?.let { memoId ->
                     LaunchedEffect(memoId) {
                         openResult.value = null
-                        navigator.open(Route.Saved(memoId))
+                        navigator.open(if (memoId < 0) Route.Organize else Route.Saved(memoId))
                     }
                 }
                 MainScreen(
@@ -132,7 +132,7 @@ class MainActivity : ComponentActivity() {
 
     private fun receive(intent: Intent) {
         if (intent.action == TidyNotice.ACTION_RESULT) {
-            openResult.value = intent.getLongExtra(TidyNotice.EXTRA_MEMO, 0).takeIf { it > 0 }
+            openResult.value = intent.getLongExtra(TidyNotice.EXTRA_MEMO, 0).takeIf { it != 0L }
             return
         }
         val uris = when (intent.action) {

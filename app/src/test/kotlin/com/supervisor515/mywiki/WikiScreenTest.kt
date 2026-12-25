@@ -60,6 +60,10 @@ import com.supervisor515.mywiki.ui.Sheet
 import com.supervisor515.mywiki.ui.Tab
 import com.supervisor515.mywiki.ui.WikiTheme
 import java.io.File
+import java.util.zip.ZipOutputStream
+import java.util.zip.ZipEntry
+import androidx.compose.ui.test.onLast
+import com.supervisor515.mywiki.data.TidyJob
 import java.util.TimeZone
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
@@ -312,7 +316,7 @@ class WikiScreenTest {
         start(Route.Write)
         val text = "# 새 문서\n\n| 항목 | 내용 |\n|---|---|\n| 값 | 1,234원 |\n\n## 개요\n그대로 둔다.\n\n## 표\n| 가 | 나 |\n|---|---:|\n| 1 | 2 |"
         val file = File(context.filesDir, "new-doc.md").apply { writeText(text) }
-        see("마크다운 파일 열기")
+        see("마크다운이나 zip 파일 열기")
         shot("write_empty")
         model.openFile(android.net.Uri.fromFile(file), context.contentResolver) {}
         until { model.drafts.value!![Draft.NEW]?.text?.contains("그대로 둔다.") == true }
@@ -321,6 +325,80 @@ class WikiScreenTest {
         val doc = wiki.find("shoe-list")!!
         assertEquals("새 문서", doc.title)
         assertEquals("## 개요\n그대로 둔다.[^13]\n## 표\n| 가 | 나 |\n|---|---:|\n| 1 | 2 |", doc.content.body)
+    }
+
+    private fun zipFile(vararg files: Pair<String, String>) = File(context.filesDir, "내 문서.zip").apply {
+        ZipOutputStream(outputStream()).use { zip ->
+            files.forEach { (name, text) ->
+                zip.putNextEntry(ZipEntry(name))
+                zip.write(text.toByteArray())
+            }
+        }
+    }
+
+    /** zip으로 넣기 → 전체 정리 → 하나 되돌리기 → 모두 되돌리기 */
+    @Test fun importZipThenOrganizeAll() {
+        val names = listOf("달리기", "수영", "운동화", "자전거", "헬스장")
+        ai.answer = { prompt ->
+            val title = Regex("‘(.+?)’ 문서를 다시 짠다").find(prompt.input)?.groupValues?.get(1)
+            when {
+                prompt.name == "review" -> Review()
+                title == "헬스장" -> Written()
+                title == "자전거" -> Written(listOf(WrittenDocument("자전거", "x", rewrite = true, sections = listOf(WrittenSection(heading = "개요", text = "99km를 달렸다.[^4]")))))
+                else -> {
+                    val body = wiki.find(title!!)!!
+                    Written(listOf(WrittenDocument(title, "개요를 갖춤", rewrite = true, sections = listOf(WrittenSection(heading = "개요", text = body.content.body)))))
+                }
+            }
+        }
+        start(Route.Root(Tab.SETTINGS), sample = false)
+        see("문서 가져오기")
+        val zip = zipFile(*names.map { "wiki/sports/$it.md" to "# $it\n\n$it 이야기를 적어 둔 글이다." }.toTypedArray(), "wiki/사진.png" to "x")
+        model.openFile(android.net.Uri.fromFile(zip), context.contentResolver) {}
+        see("문서 5개를 넣을까요?")
+        shot("import_zip")
+        click("넣기")
+        until { wiki.documents.size == 5 && nav.top.route == Route.AllDocuments }
+        assertTrue(wiki.waiting.isEmpty() && ai.asked.isEmpty())
+        val before = wiki.documents.associate { it.title to it.content }
+
+        nav.open(Route.Organize)
+        click("5개 정리하기")
+        until { model.jobs.value.size == 5 && model.jobs.value.values.none { it.state == TidyJob.State.QUEUED } }
+        see("고칠 것이 없었어요")
+        see("내용이 달라질 수 있어서 그대로 두었어요")
+        shot("organize")
+        assertEquals("개요", wiki.find("수영")!!.sections.last().title)
+        assertEquals(before["자전거"], wiki.find("자전거")!!.content)
+        compose.onNodeWithContentDescription("수영 되돌리기").performClick()
+        until { wiki.find("수영")!!.content == before["수영"] }
+        click("모두 되돌리기")
+        see("정리한 문서 2개를 되돌릴까요?")
+        compose.onAllNodesWithText("모두 되돌리기").onLast().performClick()
+        until { wiki.documents.associate { it.title to it.content } == before }
+    }
+
+    @Test fun organizingCanBeStoppedAndMemosGoFirst() {
+        ai.answer = { FakeAssistant.problem(ProblemKind.USAGE_LIMIT) }
+        startHeavy("달리기")
+        nav.open(Route.Organize)
+        click("3개만 먼저")
+        see("3개 남았어요. ChatGPT 사용 한도에 닿았어요.")
+        shot("organize_limit")
+        nav.root(Tab.HOME)
+        see("정리할 문서가 3개 남았어요.")
+        nav.open(Route.Organize)
+        val asked = ai.asked.size
+        ai.answer = { if (it.name == "review") Review() else Written() }
+        model.change(null) { now -> saveMemo("새 메모", emptyList(), now) }
+        until { wiki.waiting.size == 1 }
+        val memo = wiki.waiting.single().id
+        click("그만두기")
+        until { model.jobs.value.isEmpty() }
+        model.organize(listOf(wiki.documents.first().id))
+        model.tidy(listOf(memo))
+        until { model.jobs.value.size == 2 && model.jobs.value.values.none { it.state == TidyJob.State.QUEUED } }
+        assertTrue(ai.asked.size > asked)
     }
 
     @Test fun search() {

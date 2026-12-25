@@ -38,6 +38,9 @@ sealed interface Route {
     @Serializable data class Edit(val docId: Long) : Route
     @Serializable data class Saved(val memoId: Long) : Route
     @Serializable data object Lab : Route
+
+    /** 위키 전체를 새 형식으로 정리하기 */
+    @Serializable data object Organize : Route
 }
 
 /** 아래에서 올라오는 화면 */

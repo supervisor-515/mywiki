@@ -11,6 +11,8 @@ import com.supervisor515.mywiki.core.wiki.InfoRow
 import com.supervisor515.mywiki.core.wiki.Memo
 import com.supervisor515.mywiki.core.wiki.Revision
 import com.supervisor515.mywiki.core.wiki.Wiki
+import com.supervisor515.mywiki.core.wiki.WikiFile
+import com.supervisor515.mywiki.core.wiki.importAll
 import com.supervisor515.mywiki.core.wiki.place
 import com.supervisor515.mywiki.core.wiki.saveMemo
 import com.supervisor515.mywiki.core.wiki.setLocked
@@ -489,5 +491,64 @@ class TidierTest {
             assertEquals(original.waiting, wiki.waiting)
         }
         assertTrue("받아들인 답 $accepted", accepted > 20)
+    }
+
+    private fun organize(ai: Script, title: String) =
+        runBlocking { Tidier(SEOUL, ai::ask).run(wiki, TidyTask.organize(wiki.find(title)!!.id), TidyOptions(), now) }
+
+    private fun upload(text: String) {
+        wiki = Wiki()
+        revisions.clear()
+        val change = wiki.importAll(listOf(WikiFile("w/달리기.md", text), WikiFile("w/신발.md", "# 신발\n\n구름 3이다.")), now).change
+        change.revisions.forEach { revisions[it.docId to it.n] = it }
+        wiki += change
+    }
+
+    private val run = "# 달리기\n\n9월 7일 3km, 9월 9일 5km. [신발](신발.md) 신음.\n\n## 메모\n- 무릎 조심"
+
+    @Test fun `올린 문서를 새 형식으로 다시 짜고 되돌린다`() {
+        upload(run)
+        val before = wiki.find("달리기")!!
+        val id = before.memoIds.single()
+        val good = WrittenDocument(
+            "달리기", "기록을 표로 모음", listOf("운동"), rewrite = true, info = listOf(InfoRow("가장 긴 거리", "5km")),
+            sections = listOf(
+                section("[[신발]]을 신고 두 번 달렸다.[^$id]", heading = "개요"),
+                section("거리는 2km 늘었다.\n| 날 | 거리 |\n|---|---:|\n| 9월 7일 | 3km |\n| 9월 9일 | 5km[^$id] |", heading = "기록"),
+                section("- 무릎 조심[^$id]", heading = "메모"),
+            ),
+        )
+        val sums = listOf(Sum("2", "5 - 3"))
+        val lost = good.copy(sections = listOf(good.sections[0].copy(text = "신발을 신고 두 번 달렸다.[^$id]")) + good.sections.drop(1))
+        val new = listOf(NewCategory("운동"))
+        val ai = Script(Written(listOf(lost), new, sums), Written(listOf(good), new, sums), OK)
+        val done = organize(ai, "달리기")
+        assertTrue("[[신발]]" in ai.prompts[1].input.substringAfter("앞선 답의 문제"))
+        assertFalse("새 메모" in ai.prompts[0].input)
+        assertTrue("- 신발" in ai.prompts[0].input)
+        assertEquals(emptyList<String>(), done.report.problems)
+        apply(done.change)
+        val after = wiki.find("달리기")!!
+        assertEquals(listOf("개요", "기록", "메모"), after.sections.map { it.title }.filter { it.isNotEmpty() })
+        assertEquals(listOf("운동"), after.content.categories)
+        assertEquals(1, wiki.memos.count { it.id == id })
+        undo(done.report)
+        assertEquals(before.content, wiki.find("달리기")!!.content)
+    }
+
+    @Test fun `다시 짜다가 지어내거나 잃으면 문서를 그대로 둔다`() {
+        upload(run)
+        val id = wiki.find("달리기")!!.memoIds.single()
+        val bad = Written(listOf(WrittenDocument("달리기", "x", rewrite = true, sections = listOf(section("[[신발]]을 신고 42km를 달렸다.[^$id]", heading = "개요")))))
+        val done = organize(Script(bad, bad), "달리기")
+        assertTrue(done.change.documents.isEmpty() && done.report.items.isEmpty())
+        assertTrue(done.report.problems.any { "42" in it })
+        // 고칠 것이 없다는 답도 받아들인다.
+        assertEquals(emptyList<String>(), organize(Script(Written()), "달리기").report.problems)
+        // 다른 문서를 새로 만들지 못한다.
+        val other = Written(listOf(WrittenDocument("새 문서", "x", sections = listOf(section("3km[^$id]", heading = "개요")))))
+        assertNull((wiki + organize(Script(other, other, OK, OK), "달리기").change).find("새 문서"))
+        wiki += wiki.setLocked(wiki.find("달리기")!!.id, true)
+        assertTrue(organize(Script(), "달리기").change.documents.isEmpty())
     }
 }

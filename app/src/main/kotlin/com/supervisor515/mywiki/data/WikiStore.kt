@@ -132,6 +132,14 @@ class WikiStore(
         jobState.update { it + jobs.associateBy { job -> job.task.memoId } }
     }
 
+    /** 기다리는 작업 가운데 [which]를 그만둔다. */
+    suspend fun cancel(which: (TidyJob) -> Boolean) = locked {
+        loaded()
+        val ids = jobState.value.filterValues { it.state == TidyJob.State.QUEUED && which(it) }.keys.toList()
+        ids.chunked(500).forEach { dao.dropJobs(it) }
+        jobState.update { it - ids.toSet() }
+    }
+
     /** 아직 기다리는 작업만 고친다. 그 사이 사용자가 직접 넣은 메모면 아무것도 하지 않는다. */
     suspend fun updateJob(memoId: Long, edit: (TidyJob) -> TidyJob): TidyJob? = locked {
         val next = jobState.value[memoId]?.takeIf { it.state == TidyJob.State.QUEUED }?.let(edit) ?: return@locked null

@@ -14,6 +14,12 @@ import com.supervisor515.mywiki.core.wiki.EditRefused
 import com.supervisor515.mywiki.core.wiki.MAX_DRAFT
 import com.supervisor515.mywiki.core.wiki.MAX_TEXT
 import com.supervisor515.mywiki.core.wiki.withFileName
+import com.supervisor515.mywiki.core.wiki.Bundle
+import com.supervisor515.mywiki.core.wiki.WikiFile
+import com.supervisor515.mywiki.core.wiki.decodeText
+import com.supervisor515.mywiki.core.wiki.importAll
+import com.supervisor515.mywiki.core.wiki.readUpTo
+import com.supervisor515.mywiki.core.wiki.unzip
 import com.supervisor515.mywiki.core.wiki.Memo
 import com.supervisor515.mywiki.core.wiki.Undo
 import com.supervisor515.mywiki.core.wiki.Wiki
@@ -32,13 +38,9 @@ import com.supervisor515.mywiki.data.WikiStore
 import com.supervisor515.mywiki.tidy.AssistantProblem
 import com.supervisor515.mywiki.tidy.Tidying
 import com.supervisor515.mywiki.ui.message
-import java.io.ByteArrayOutputStream
 import java.io.IOException
-import java.io.InputStream
 import java.io.OutputStream
-import java.nio.ByteBuffer
-import java.nio.charset.CharacterCodingException
-import java.nio.charset.Charset
+import java.util.zip.ZipException
 import java.time.ZoneId
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -173,6 +175,23 @@ class WikiModel(
         onQueued(change.memos.single().id)
     }
 
+    /** 문서를 하나씩 위키의 형식으로 다시 짠다. */
+    fun organize(docIds: List<Long>) = attempt {
+        store.queue(docIds.map { TidyJob(TidyTask.organize(it)) })
+        tidying.start()
+    }
+
+    fun stopOrganizing() = attempt { store.cancel { it.task.docId != null } }
+
+    /** 새 형식으로 정리한 것을 모두 되돌린다. 그 뒤에 다시 바뀐 문서는 건드리지 않는다. */
+    fun undoOrganized() = attempt {
+        val wiki = wiki.value!!
+        val done = jobs.value.values.filter { it.task.docId != null && it.report?.live?.isNotEmpty() == true }
+        val (changed, still) = done.partition { it.report!!.changedSince(wiki).isNotEmpty() }
+        still.forEach { job -> store.undoTidy(job.task.memoId, job.report!!.live.mapTo(HashSet()) { it.docId }) }
+        message.value = Message("문서 ${still.size}개를 되돌렸어요" + if (changed.isEmpty()) "" else ". 그 뒤에 고친 ${changed.size}개는 그대로 두었어요")
+    }
+
     /** 한도나 연결 때문에 멈춘 정리를 다시 해 본다. */
     fun retryTidying() {
         tidying.start()
@@ -255,11 +274,50 @@ class WikiModel(
         if (names.size < uris.size) message.value = Message("읽지 못한 사진이 있어요")
     }
 
-    /** 써 둔 문서 파일을 읽어 쓰기 화면에 펼친다. 쓰던 글은 메모로 저장해 둔다. */
+    /** 넣을지 묻고 있는 zip */
+    val bundle = MutableStateFlow<Pending?>(null)
+
+    class Pending(val name: String, val files: List<WikiFile>, val skipped: List<String>, val preview: Bundle)
+
+    private suspend fun openZip(name: String, uri: Uri, resolver: ContentResolver) {
+        message.value = Message("파일을 읽고 있어요")
+        val wiki = store.wiki.filterNotNull().first()
+        val pending = try {
+            withContext(Dispatchers.IO) {
+                val read = unzip(name) { resolver.openInputStream(uri) ?: throw IOException("열지 못함") }
+                Pending(name, read.files, read.skipped, wiki.importAll(read.files, 0))
+            }
+        } catch (_: ZipException) {
+            message.value = Message("zip 파일을 읽지 못했어요")
+            return
+        }
+        message.value = when {
+            pending.skipped.any { it == "manifest.json" } -> Message("이 앱에서 내보낸 파일이에요. 되살리기는 아직 안 돼요")
+            pending.files.isEmpty() -> Message("zip 안에 글로 된 문서가 없어요")
+            pending.preview.added + pending.preview.replaced == 0 && pending.preview.same > 0 -> Message("모두 이미 있는 문서예요")
+            else -> null.also { bundle.value = pending }
+        }
+    }
+
+    fun importBundle(onDone: () -> Unit) = attempt {
+        val files = bundle.value?.files ?: return@attempt
+        bundle.value = null
+        lateinit var done: Bundle
+        val change = store.change { now -> importAll(files, now).also { done = it }.change } ?: return@attempt
+        onDone()
+        message.value = Message("문서 ${done.added + done.replaced}개를 넣었어요", change.undo)
+    }
+
+    /** 써 둔 문서 파일을 읽어 쓰기 화면에 펼친다. 쓰던 글은 메모로 저장해 둔다. zip이면 한꺼번에 넣을지 묻는다. */
     fun openFile(uri: Uri, resolver: ContentResolver, onReady: () -> Unit) = attempt { open(uri, resolver, onReady) }
 
     private suspend fun open(uri: Uri, resolver: ContentResolver, onReady: () -> Unit) {
-        val file = withContext(Dispatchers.IO) { readText(uri, resolver) }
+        val name = withContext(Dispatchers.IO) { nameOf(uri, resolver) }
+        if (name.endsWith(".zip", ignoreCase = true) || resolver.getType(uri) in ZIP_TYPES) {
+            openZip(name, uri, resolver)
+            return
+        }
+        val file = withContext(Dispatchers.IO) { readText(uri, resolver) }?.let { name.replace("-->", "") to it }
         if (file == null) {
             message.value = Message("글로 된 파일만 열 수 있어요")
             return
@@ -365,39 +423,20 @@ class WikiModel(
     }
 }
 
-/** 파일 이름과 글. 글이 아니거나 읽을 수 없으면 null */
-private fun readText(uri: Uri, resolver: ContentResolver): Pair<String, String>? {
-    val name = try {
-        resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { if (it.moveToFirst()) it.getString(0) else null }
-    } catch (_: RuntimeException) {
-        null
-    }.orEmpty()
-    val bytes = try {
-        // 한글은 한 글자가 3바이트다. 그보다 크면 어차피 너무 길다.
-        resolver.openInputStream(uri)?.use { it.readNBytesCompat(MAX_TEXT * 4) }
-    } catch (_: IOException) {
-        null
-    } catch (_: SecurityException) {
-        null
-    } ?: return null
-    if (bytes.any { it == 0.toByte() }) return null
-    fun decode(charset: Charset) = try {
-        charset.newDecoder().decode(ByteBuffer.wrap(bytes)).toString()
-    } catch (_: CharacterCodingException) {
-        null
-    }
-    // 오래된 한글 파일은 UTF-8이 아닐 수 있다.
-    val text = decode(Charsets.UTF_8) ?: runCatching { Charset.forName("MS949") }.getOrNull()?.let(::decode)
-    return text?.takeIf { it.isNotBlank() }?.let { name.replace("-->", "") to it }
-}
+private val ZIP_TYPES = setOf("application/zip", "application/x-zip-compressed")
 
-private fun InputStream.readNBytesCompat(limit: Int): ByteArray {
-    val out = ByteArrayOutputStream()
-    val buffer = ByteArray(16 * 1024)
-    while (out.size() <= limit) {
-        val n = read(buffer)
-        if (n < 0) break
-        out.write(buffer, 0, n)
-    }
-    return out.toByteArray()
+private fun nameOf(uri: Uri, resolver: ContentResolver): String = try {
+    resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { if (it.moveToFirst()) it.getString(0) else null }
+} catch (_: RuntimeException) {
+    null
+} ?: uri.lastPathSegment.orEmpty().substringAfterLast('/')
+
+/** 글이 아니거나 읽을 수 없으면 null */
+private fun readText(uri: Uri, resolver: ContentResolver): String? = try {
+    // 한글은 한 글자가 3바이트다. 그보다 크면 어차피 너무 길다.
+    resolver.openInputStream(uri)?.use { it.readUpTo(MAX_TEXT * 4) }?.let(::decodeText)
+} catch (_: IOException) {
+    null
+} catch (_: SecurityException) {
+    null
 }
