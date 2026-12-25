@@ -18,6 +18,9 @@ class VictimService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        // 시험이 여러 번 켜도 한 프로세스에서는 한 번만 쓴다.
+        if (writing) return START_NOT_STICKY
+        writing = true
         val log = File(filesDir, LOG)
         log.appendText("pid ${Process.myPid()}\n")
         thread {
@@ -41,5 +44,6 @@ class VictimService : Service() {
     companion object {
         const val LOG = "victim.log"
         const val DATABASE = "victim.db"
+        private var writing = false
     }
 }

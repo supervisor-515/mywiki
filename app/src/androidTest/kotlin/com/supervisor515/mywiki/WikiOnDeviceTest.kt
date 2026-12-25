@@ -48,6 +48,7 @@ import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Rule
@@ -71,8 +72,16 @@ class WikiOnDeviceTest {
         )
         val random = Random(5)
         repeat(12) { round ->
-            activity.startService(Intent(activity, VictimService::class.java))
-            withTimeout(20_000) { while (log.pids().size <= round) delay(20) }
+            // 켜지는 도중에 죽은 서비스는 시스템이 재시작을 점점 길게 미루고, 그동안의 시작 요청은 무시한다.
+            // 멈춰서 미뤄 둔 것을 거둔 뒤에 켠다.
+            val service = Intent(activity, VictimService::class.java)
+            withTimeout(20_000) {
+                while (log.pids().size <= round) {
+                    activity.stopService(service)
+                    activity.startService(service)
+                    withTimeoutOrNull(2_000) { while (log.pids().size <= round) delay(20) }
+                }
+            }
             // 앱을 켜는 도중, 첫 글을 쓰는 도중, 한창 쓰는 도중을 두루 겪게 한다.
             delay(random.nextLong(0, 900))
             Process.killProcess(log.pids().last())
