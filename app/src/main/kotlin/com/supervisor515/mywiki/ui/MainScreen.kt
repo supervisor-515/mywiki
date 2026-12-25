@@ -21,6 +21,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -32,6 +33,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.Saver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
@@ -51,10 +53,12 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.supervisor515.mywiki.AccountState
 import com.supervisor515.mywiki.ConnectionState
 import com.supervisor515.mywiki.Look
+import com.supervisor515.mywiki.Message
 import com.supervisor515.mywiki.R
-import com.supervisor515.mywiki.TrialState
+import com.supervisor515.mywiki.TidyPrefs
 import com.supervisor515.mywiki.WikiModel
 import com.supervisor515.mywiki.core.wiki.Dates
+import com.supervisor515.mywiki.tidy.LabRunner
 import java.time.ZoneId
 import kotlinx.coroutines.delay
 
@@ -74,21 +78,24 @@ class Actions(
     val dismissPlanNotice: () -> Unit = {},
     val chooseModel: (String?) -> Unit = {},
     val reloadModels: () -> Unit = {},
-    val runTrial: (String) -> Unit = {},
-    val testRefresh: () -> Unit = {},
     val openUrl: (String) -> Unit = {},
     val export: () -> Unit = {},
+    val share: (String) -> Unit = {},
     val setLook: (Look) -> Unit = {},
+    val setTidy: (TidyPrefs) -> Unit = {},
+    val setWelcomed: () -> Unit = {},
 )
 
 @Composable
 fun MainScreen(
     connection: ConnectionState,
-    trial: TrialState,
     version: String,
     actions: Actions,
     model: WikiModel,
     look: Look = Look(),
+    tidy: TidyPrefs = TidyPrefs(),
+    welcomed: Boolean = true,
+    lab: LabRunner? = null,
     navigator: Navigator = rememberSaveable(saver = Navigator.Saver) { Navigator() },
     clock: () -> Long = System::currentTimeMillis,
 ) {
@@ -100,16 +107,41 @@ fun MainScreen(
                 WikiUi(model, navigator, current, Dates(clock(), ZoneId.systemDefault()))
             }
             ProvideUi(ui) {
-                Screens(connection, trial, version, actions, look)
-                SheetHost()
+                val fresh = !welcomed && current.byId.isEmpty() && current.memoById.isEmpty()
+                when {
+                    !fresh || connection.account is AccountState.SignedIn -> {
+                        Screens(connection, version, actions, look, tidy, lab)
+                        SheetHost(tidy.mode)
+                        TidyNews()
+                    }
+                    connection.account is AccountState.SignedOut -> Welcome(tidy, actions)
+                }
             }
         }
         if (connection.showPlanNotice) PlanNotice(actions)
     }
 }
 
+/** 정리가 끝나면 아래쪽에 알린다. 그 메모를 보고 있으면 화면이 저절로 바뀌므로 알리지 않는다. */
 @Composable
-private fun Screens(connection: ConnectionState, trial: TrialState, version: String, actions: Actions, look: Look) {
+private fun TidyNews() {
+    val ui = rememberUpdatedState(ui)
+    LaunchedEffect(Unit) {
+        val model = ui.value.model
+        model.tidying.finished.collect { memoId ->
+            val job = model.jobs.value[memoId] ?: return@collect
+            val quiet = job.task.wrong != null && job.report?.items.isNullOrEmpty()
+            if (ui.value.nav.top.route != Route.Saved(memoId) && !quiet) {
+                model.message.value = Message(job.headline(model.wiki.value ?: return@collect), result = memoId)
+            }
+        }
+    }
+}
+
+@Composable
+private fun Screens(
+    connection: ConnectionState, version: String, actions: Actions, look: Look, tidy: TidyPrefs, lab: LabRunner?,
+) {
     val nav = ui.nav
     val holder = rememberSaveableStateHolder()
     val top = nav.top
@@ -128,7 +160,7 @@ private fun Screens(connection: ConnectionState, trial: TrialState, version: Str
     Box(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing.only(if (tab == null) sides + WindowInsetsSides.Bottom else sides))) {
         Column(Modifier.fillMaxSize()) {
             Box(Modifier.weight(1f).fillMaxWidth()) {
-                holder.SaveableStateProvider(top.key) { Screen(top.route, connection, trial, version, actions, look) }
+                holder.SaveableStateProvider(top.key) { Screen(top.route, connection, version, actions, look, tidy, lab) }
                 if (tab == Tab.HOME || tab == Tab.CATEGORY || tab == Tab.RECENT) {
                     WriteButton(Modifier.align(Alignment.BottomEnd).padding(end = Space.x5, bottom = Space.x4))
                 }
@@ -148,7 +180,7 @@ private fun Screens(connection: ConnectionState, trial: TrialState, version: Str
 
 @Composable
 private fun Screen(
-    route: Route, connection: ConnectionState, trial: TrialState, version: String, actions: Actions, look: Look,
+    route: Route, connection: ConnectionState, version: String, actions: Actions, look: Look, tidy: TidyPrefs, lab: LabRunner?,
 ) {
     val ui = ui
     val wiki = ui.wiki
@@ -164,7 +196,7 @@ private fun Screen(
             Tab.CATEGORY -> CategoriesTab()
             Tab.SEARCH -> SearchScreen()
             Tab.RECENT -> RecentScreen()
-            Tab.SETTINGS -> SettingsScreen(connection, version, actions, look, onOpenTrial = { ui.nav.open(Route.Trial) })
+            Tab.SETTINGS -> SettingsScreen(connection, version, actions, look, tidy, onOpenLab = { ui.nav.open(Route.Lab) })
         }
         Route.Search -> SearchScreen()
         is Route.CategoryPage -> page("분류: ${route.name}") { CategoryScreen(route.name) }
@@ -180,10 +212,10 @@ private fun Screen(
         }
         is Route.History -> page("${wiki.byId[route.docId]?.title}의 역사") { HistoryScreen(route.docId) }
         is Route.Diff -> page(wiki.byId[route.docId]?.title.orEmpty()) { DiffScreen(route) }
-        Route.Write -> WriteScreen()
+        Route.Write -> WriteScreen(tidy.mode)
         is Route.Edit -> EditScreen(route)
         is Route.Saved -> SavedScreen(route.memoId)
-        Route.Trial -> TrialScreen(connection, trial, actions, onBack = back)
+        Route.Lab -> page("품질 시험") { lab?.let { LabScreen(it, actions.share) } }
     }
 }
 
@@ -204,6 +236,7 @@ private fun WriteButton(modifier: Modifier) {
 @Composable
 fun MessageBar(modifier: Modifier = Modifier) {
     val model = ui.model
+    val nav = ui.nav
     val message = model.message.collectAsStateWithLifecycle().value ?: return
     LaunchedEffect(message) {
         delay(7_000)
@@ -215,7 +248,11 @@ fun MessageBar(modifier: Modifier = Modifier) {
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Text(message.text, Modifier.weight(1f).padding(vertical = Space.x3), style = type.chip, color = colors.bg)
-        message.undo?.let { undo -> TextAction(message.undoLabel, color = colors.bg, style = type.item) { model.undo(undo) } }
+        message.undo?.let { TextAction(message.undoLabel, color = colors.bg, style = type.item) { model.undo(message) } }
+        message.result?.let { id -> TextAction("보기", color = colors.bg, style = type.item) {
+            model.message.value = null
+            nav.open(Route.Saved(id))
+        } }
     }
 }
 

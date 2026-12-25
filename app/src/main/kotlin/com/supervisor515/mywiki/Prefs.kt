@@ -1,8 +1,9 @@
 package com.supervisor515.mywiki
 
 import android.content.Context
-import androidx.compose.foundation.layout.size
 import androidx.core.content.edit
+import com.supervisor515.mywiki.core.tidy.TidyMode
+import com.supervisor515.mywiki.core.tidy.Tone
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 
@@ -10,6 +11,15 @@ enum class Theme { AUTO, LIGHT, DARK }
 
 /** @property size 글자 크기(%) */
 data class Look(val theme: Theme = Theme.AUTO, val size: Int = 100)
+
+/**
+ * AI 정리 설정
+ * @property near 메모가 들어갈 문서 말고 이웃 문서도 고친다.
+ * @property notify 앱을 나가 있을 때 정리가 끝나면 알린다.
+ */
+data class TidyPrefs(
+    val mode: TidyMode = TidyMode.AUTO, val tone: Tone = Tone.NORMAL, val near: Boolean = true, val notify: Boolean = false,
+)
 
 /** 비밀이 아닌 간단한 설정 */
 class Prefs(context: Context) {
@@ -23,6 +33,33 @@ class Prefs(context: Context) {
     fun setLook(look: Look) {
         prefs.edit { putString("theme", look.theme.name).putInt("text_size", look.size) }
         lookState.value = look
+    }
+
+    private val tidyState = MutableStateFlow(
+        TidyPrefs(
+            TidyMode.entries.find { it.name == prefs.getString("tidy_mode", null) } ?: TidyMode.AUTO,
+            Tone.entries.find { it.name == prefs.getString("tone", null) } ?: Tone.NORMAL,
+            prefs.getBoolean("near", true), prefs.getBoolean("notify", false),
+        ),
+    )
+    val tidy: StateFlow<TidyPrefs> = tidyState
+
+    fun setTidy(tidy: TidyPrefs) {
+        prefs.edit {
+            putString("tidy_mode", tidy.mode.name).putString("tone", tidy.tone.name)
+            putBoolean("near", tidy.near).putBoolean("notify", tidy.notify)
+        }
+        tidyState.value = tidy
+    }
+
+    private val welcomedState = MutableStateFlow(prefs.getBoolean("welcomed", false))
+
+    /** 첫 실행 안내를 마쳤다. */
+    val welcomed: StateFlow<Boolean> = welcomedState
+
+    fun setWelcomed() {
+        prefs.edit { putBoolean("welcomed", true) }
+        welcomedState.value = true
     }
 
     /** null이면 알아서 고른다. */

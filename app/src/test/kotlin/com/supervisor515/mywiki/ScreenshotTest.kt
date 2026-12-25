@@ -2,31 +2,33 @@ package com.supervisor515.mywiki
 
 import android.content.Context
 import androidx.compose.runtime.remember
+import androidx.compose.ui.test.junit4.v2.createComposeRule
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
 import androidx.test.core.app.ApplicationProvider
+import com.github.takahirom.roborazzi.ExperimentalRoborazziApi
+import com.github.takahirom.roborazzi.RoborazziOptions
+import com.github.takahirom.roborazzi.captureScreenRoboImage
+import com.supervisor515.mywiki.core.ai.Model
+import com.supervisor515.mywiki.core.tidy.Tone
 import com.supervisor515.mywiki.data.Photos
 import com.supervisor515.mywiki.data.WikiStore
 import com.supervisor515.mywiki.data.openWikiDatabase
+import com.supervisor515.mywiki.signin.SignInStatus
+import com.supervisor515.mywiki.tidy.LabRunner
+import com.supervisor515.mywiki.tidy.Tidying
+import com.supervisor515.mywiki.ui.Actions
+import com.supervisor515.mywiki.ui.MainScreen
 import com.supervisor515.mywiki.ui.Navigator
 import com.supervisor515.mywiki.ui.Route
+import com.supervisor515.mywiki.ui.Tab
+import com.supervisor515.mywiki.ui.WikiTheme
+import java.io.File
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import org.junit.After
-import androidx.compose.ui.test.junit4.v2.createComposeRule
-import androidx.compose.ui.test.onNodeWithText
-import androidx.compose.ui.test.performClick
-import com.github.takahirom.roborazzi.RoborazziOptions
-import com.github.takahirom.roborazzi.ExperimentalRoborazziApi
-import com.github.takahirom.roborazzi.captureScreenRoboImage
-import com.supervisor515.mywiki.core.ai.Answer
-import com.supervisor515.mywiki.core.ai.Model
-import com.supervisor515.mywiki.core.ai.Usage
-import com.supervisor515.mywiki.signin.SignInStatus
-import com.supervisor515.mywiki.ui.Actions
-import com.supervisor515.mywiki.ui.MainScreen
-import com.supervisor515.mywiki.ui.Tab
-import com.supervisor515.mywiki.ui.WikiTheme
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -46,7 +48,8 @@ class ScreenshotTest {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val context = ApplicationProvider.getApplicationContext<Context>()
     private val database = openWikiDatabase(context, "settings.db")
-    private val model = WikiModel(WikiStore(database.dao()), Photos(context.filesDir), scope)
+    private val store = WikiStore(database.dao())
+    private val model = WikiModel(store, Photos(context.filesDir), Tidying(store, FakeAssistant(), scope), scope)
 
     @After fun close() {
         scope.cancel()
@@ -58,25 +61,19 @@ class ScreenshotTest {
         account = AccountState.SignedIn("tester@example.com", planEnabled = true),
         models = listOf(Model("a", "GPT Fast"), Model("b", "GPT Smart")),
     )
-    private val result = TrialState(
-        text = "김치찌개\n\n1. 개요\n묵은지 반 포기와 돼지고기 앞다리살 300g으로 끓이는 찌개다.\n\n" +
-            "2. 조리법\n40분을 끓이면 딱 좋다. 참치를 넣은 것보다 훨씬 낫다. 참치 입장은 듣지 못했다.",
-        model = "GPT Fast", seconds = 6.4, answer = Answer("", Usage(312, 0, 1480, 1210)),
-    )
-
     private fun shot(
         name: String,
         connection: ConnectionState = signedOut,
-        trial: TrialState = TrialState(),
-        tab: Tab = Tab.SETTINGS,
-        inTrial: Boolean = false,
+        route: Route = Route.Root(Tab.SETTINGS),
+        lab: LabRunner? = null,
+        welcomed: Boolean = true,
         boldText: Boolean = false,
         before: () -> Unit = {},
     ) {
         compose.setContent {
             WikiTheme(boldText) {
-                val nav = remember { Navigator().apply { root(tab); if (inTrial) open(Route.Trial) } }
-                MainScreen(connection, trial, "0.1.1", Actions(), model, navigator = nav)
+                val nav = remember { Navigator().apply { if (route is Route.Root) root(route.tab) else open(route) } }
+                MainScreen(connection, "0.1.1", Actions(), model, navigator = nav, lab = lab, welcomed = welcomed)
             }
         }
         compose.waitUntil(5_000) { compose.waitForIdle(); model.wiki.value != null }
@@ -113,15 +110,27 @@ class ScreenshotTest {
         "settings_plan_off", signedIn.copy(account = AccountState.SignedIn("tester@example.com", false)),
     )
 
-    @Test fun trial() = shot("trial_result", signedIn, result, inTrial = true)
+    @Test fun boldText() = shot("settings_bold_text", signedIn, boldText = true)
 
-    @Test fun trialBoldText() = shot("trial_result_bold_text", signedIn, result, inTrial = true, boldText = true)
+    @Test fun lab() {
+        val lab = LabRunner(File(context.filesDir, "lab.json"), FakeAssistant(), scope) { Tone.NORMAL }
+        shot("lab", signedIn, route = Route.Lab, lab = lab) {
+            lab.run(2)
+            compose.waitUntil(10_000) { compose.waitForIdle(); lab.state.value.results.size == 2 && lab.state.value.running == null }
+            lab.mark(lab.state.value.results.first().copy(better = true))
+        }
+    }
 
-    @Test @Config(qualifiers = "+night") fun trialLimitDark() = shot(
-        "trial_limit_dark", signedIn,
-        TrialState(problem = Problem(ProblemKind.USAGE_LIMIT, "subscription_sharing_usage_limit_exceeded")),
-        inTrial = true,
-    )
+    @Test fun welcome() = shot("welcome", route = Route.Root(Tab.HOME), welcomed = false)
+
+    @Test fun welcomeTone() = shot("welcome_tone", route = Route.Root(Tab.HOME), welcomed = false) {
+        compose.onNodeWithText("다음").performClick()
+    }
+
+    @Test @Config(qualifiers = "ko-rKR-w360dp-h780dp-xhdpi", fontScale = 2f)
+    fun welcomeSignInLarge() = shot("welcome_sign_in_large", route = Route.Root(Tab.HOME), welcomed = false) {
+        repeat(2) { compose.onNodeWithText("다음").performClick() }
+    }
 
     @Test fun modelChoice() {
         shot("settings_model_choice", signedIn) { compose.onNodeWithText("알아서 고르기").performClick() }

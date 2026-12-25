@@ -37,7 +37,7 @@ sealed interface Route {
     @Serializable data object Write : Route
     @Serializable data class Edit(val docId: Long) : Route
     @Serializable data class Saved(val memoId: Long) : Route
-    @Serializable data object Trial : Route
+    @Serializable data object Lab : Route
 }
 
 /** 아래에서 올라오는 화면 */
@@ -53,6 +53,11 @@ sealed interface Sheet {
     @Serializable data class Rename(val docId: Long) : Sheet
     @Serializable data class RevisionMenu(val docId: Long, val n: Int) : Sheet
     @Serializable data class Place(val memoId: Long) : Sheet
+    @Serializable data class Section(val docId: Long, val index: Int) : Sheet
+    @Serializable data class Fact(val docId: Long, val index: Int) : Sheet
+    @Serializable data class Conflict(val memoId: Long, val docIds: List<Long>) : Sheet
+    /** 새 글의 정리 방식 */
+    @Serializable data object Mode : Sheet
     @Serializable data object FontLicense : Sheet
 }
 

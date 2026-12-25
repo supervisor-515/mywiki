@@ -9,6 +9,9 @@ import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import androidx.work.WorkInfo
+import androidx.work.WorkManager
+import com.supervisor515.mywiki.core.tidy.Prompt
 import com.supervisor515.mywiki.core.wiki.Change
 import com.supervisor515.mywiki.core.wiki.Content
 import com.supervisor515.mywiki.core.wiki.Document
@@ -19,19 +22,27 @@ import com.supervisor515.mywiki.core.wiki.edit
 import com.supervisor515.mywiki.core.wiki.editable
 import com.supervisor515.mywiki.core.wiki.prepareSearch
 import com.supervisor515.mywiki.core.wiki.search
+import com.supervisor515.mywiki.data.Draft
 import com.supervisor515.mywiki.data.Photos
+import com.supervisor515.mywiki.data.Records
+import com.supervisor515.mywiki.data.WikiStore
+import com.supervisor515.mywiki.data.openWikiDatabase
+import com.supervisor515.mywiki.tidy.Assistant
+import com.supervisor515.mywiki.tidy.AssistantProblem
+import com.supervisor515.mywiki.tidy.TidyWorker
+import com.supervisor515.mywiki.tidy.Tidying
 import com.supervisor515.mywiki.ui.Actions
 import com.supervisor515.mywiki.ui.MainScreen
 import com.supervisor515.mywiki.ui.Navigator
 import com.supervisor515.mywiki.ui.Route
 import com.supervisor515.mywiki.ui.WikiTheme
+import java.io.File
+import kotlin.random.Random
+import kotlin.time.Duration
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
-import com.supervisor515.mywiki.data.Draft
-import com.supervisor515.mywiki.data.WikiStore
-import com.supervisor515.mywiki.data.openWikiDatabase
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
@@ -42,8 +53,6 @@ import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
-import java.io.File
-import kotlin.random.Random
 
 @RunWith(AndroidJUnit4::class)
 class WikiOnDeviceTest {
@@ -96,6 +105,18 @@ class WikiOnDeviceTest {
     private fun File.pids() =
         if (exists()) readLines().filter { it.startsWith("pid ") }.map { it.removePrefix("pid ").toInt() } else emptyList()
 
+    /** 뒤에서 이어 하는 일이 실제 폰에서 만들어지고 끝까지 돈다. */
+    @Test fun backgroundWorkRuns() = runBlocking {
+        val app = context.applicationContext
+        val manager = WorkManager.getInstance(app)
+        TidyWorker.schedule(app, Duration.ZERO)
+        val done = withTimeout(60_000) {
+            manager.getWorkInfosForUniqueWorkFlow("tidy").first { works -> works.isNotEmpty() && works.all { it.state.isFinished } }
+        }
+        // 할 일이 없으면 스스로 거두므로 취소로 끝나기도 한다. 만들지 못했으면 실패로 끝난다.
+        assertTrue(done.toString(), done.none { it.state == WorkInfo.State.FAILED })
+    }
+
     @Test fun fastWithFiveThousandDocuments() = runBlocking {
         context.deleteDatabase("large.db")
         val database = openWikiDatabase(context, "large.db")
@@ -110,7 +131,7 @@ class WikiOnDeviceTest {
         val memos = (1L..5000).map { Memo(it, it, List(20) { words.random(random) }.joinToString(" ")) }
         database.dao().apply(
             Change(revisions.map { Document(it.docId, "${words.random(random)} ${it.docId}", it.content, 1, it.at) }, revisions, memos),
-            null,
+            null, Records(),
         )
         val store = WikiStore(database.dao())
         suspend fun time(block: suspend () -> Unit): Long {
@@ -125,10 +146,10 @@ class WikiOnDeviceTest {
         val search = List(5) { time { wiki.search("노을 기차 시장 저녁") } }.sorted()[2]
         // 누른 때부터 본문이 화면에 뜰 때까지
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
-        val model = WikiModel(store, Photos(File(context.filesDir, "photos")), scope)
+        val model = WikiModel(store, Photos(File(context.filesDir, "photos")), Tidying(store, NoAssistant, scope), scope)
         val nav = Navigator()
         compose.setContent {
-            WikiTheme { MainScreen(ConnectionState(), TrialState(), "0", Actions(), model, navigator = nav) }
+            WikiTheme { MainScreen(ConnectionState(), "0", Actions(), model, navigator = nav) }
         }
         compose.waitUntil(20_000) { model.drafts.value != null }
         compose.waitForIdle()
@@ -169,4 +190,11 @@ class WikiOnDeviceTest {
         activity.finish()
         model.setDraft(Draft.NEW, null)
     }
+}
+
+/** 로그인하지 않은 상태 */
+private object NoAssistant : Assistant {
+    override val connected = false
+    override suspend fun model() = throw AssistantProblem(Problem(ProblemKind.SIGN_IN_AGAIN, "signed_out"))
+    override suspend fun ask(model: String, prompt: Prompt) = model()
 }

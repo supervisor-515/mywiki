@@ -7,16 +7,26 @@ import androidx.browser.customtabs.CustomTabsIntent
 import androidx.core.net.toUri
 import com.supervisor515.mywiki.core.ai.ChatGptClient
 import com.supervisor515.mywiki.core.auth.ChatGptAuth
+import com.supervisor515.mywiki.core.tidy.TidyOptions
 import com.supervisor515.mywiki.data.Photos
 import com.supervisor515.mywiki.data.WikiStore
 import com.supervisor515.mywiki.data.openWikiDatabase
 import com.supervisor515.mywiki.signin.SignInController
 import com.supervisor515.mywiki.signin.SignInService
+import com.supervisor515.mywiki.tidy.Hold
+import com.supervisor515.mywiki.tidy.LabRunner
+import com.supervisor515.mywiki.tidy.Online
+import com.supervisor515.mywiki.tidy.TidyNotice
+import com.supervisor515.mywiki.tidy.TidyWorker
+import com.supervisor515.mywiki.tidy.Tidying
+import com.supervisor515.mywiki.ui.headline
 import java.io.File
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import okhttp3.OkHttpClient
 
@@ -47,10 +57,39 @@ class AppContainer(app: Application) {
     )
     val prefs = Prefs(app)
     val connection = Connection(auth, ChatGptClient(http, auth), signIn, prefs, scope)
-    val model = WikiModel(WikiStore(openWikiDatabase(app).dao()), Photos(File(app.filesDir, "photos")), scope)
+    private val store = WikiStore(openWikiDatabase(app).dao())
+    private val online = Online(app) { scope.launch { resume(Hold.OFFLINE, Hold.TEMPORARY) } }
+    val notice = TidyNotice(app)
+    val tidying: Tidying = Tidying(
+        store, connection, scope,
+        options = { prefs.tidy.value.let { TidyOptions(it.tone, it.near) } },
+        online = { online.now },
+        schedule = { TidyWorker.schedule(app, it) },
+    )
+    val model = WikiModel(store, Photos(File(app.filesDir, "photos")), tidying, scope, defaultMode = { prefs.tidy.value.mode })
+
+    val lab by lazy { LabRunner(File(app.filesDir, "lab.json"), connection, scope) { prefs.tidy.value.tone } }
+
+    /** 앱이 화면에 보이는 동안은 알림 대신 화면 아래의 한 줄로 알린다. */
+    var visible = false
 
     init {
         scope.launch { auth.load() }
+        scope.launch {
+            connection.state.map { connection.connected && it.account is AccountState.SignedIn }.distinctUntilChanged()
+                .collect { ready -> if (ready) resume(Hold.SIGNED_OUT, Hold.NOT_ALLOWED) }
+        }
+        scope.launch {
+            tidying.finished.collect { memoId ->
+                val wiki = model.wiki.value ?: return@collect
+                val job = model.jobs.value[memoId] ?: return@collect
+                if (!visible && prefs.tidy.value.notify) notice.show(memoId, job.headline(wiki))
+            }
+        }
+    }
+
+    private fun resume(vararg holds: Hold) {
+        if (tidying.status.value.hold in holds) tidying.run()
     }
 }
 

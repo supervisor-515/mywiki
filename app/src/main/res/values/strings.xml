@@ -2,4 +2,5 @@
     <string name="app_name">마이위키</string>
     <string name="sign_in_channel">로그인 진행</string>
     <string name="sign_in_notification">브라우저에서 로그인을 기다리는 중</string>
+    <string name="tidy_channel">정리 끝남</string>
 </resources>

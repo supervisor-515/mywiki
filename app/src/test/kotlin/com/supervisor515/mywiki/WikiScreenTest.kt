@@ -1,13 +1,16 @@
 package com.supervisor515.mywiki
 
 import android.content.Context
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.click
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasScrollToNodeAction
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.v2.createComposeRule
+import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onFirst
 import androidx.compose.ui.test.onNodeWithContentDescription
@@ -18,21 +21,26 @@ import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.test.performTouchInput
-import androidx.compose.ui.test.click
-import androidx.compose.ui.test.longClick
-import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.unit.dp
 import androidx.test.core.app.ApplicationProvider
 import com.github.takahirom.roborazzi.ExperimentalRoborazziApi
 import com.github.takahirom.roborazzi.RoborazziOptions
 import com.github.takahirom.roborazzi.captureScreenRoboImage
 import com.supervisor515.mywiki.core.SampleWiki
+import com.supervisor515.mywiki.core.tidy.Found
+import com.supervisor515.mywiki.core.tidy.Review
+import com.supervisor515.mywiki.core.tidy.Shortened
+import com.supervisor515.mywiki.core.tidy.TidyMode
+import com.supervisor515.mywiki.core.tidy.Written
+import com.supervisor515.mywiki.core.wiki.edit
+import com.supervisor515.mywiki.core.wiki.editable
 import com.supervisor515.mywiki.core.wiki.saveMemo
 import com.supervisor515.mywiki.data.Draft
 import com.supervisor515.mywiki.data.Photos
 import com.supervisor515.mywiki.data.WikiDatabase
 import com.supervisor515.mywiki.data.WikiStore
 import com.supervisor515.mywiki.data.openWikiDatabase
+import com.supervisor515.mywiki.tidy.Tidying
 import com.supervisor515.mywiki.ui.Actions
 import com.supervisor515.mywiki.ui.MainScreen
 import com.supervisor515.mywiki.ui.NavState
@@ -41,6 +49,9 @@ import com.supervisor515.mywiki.ui.Route
 import com.supervisor515.mywiki.ui.Sheet
 import com.supervisor515.mywiki.ui.Tab
 import com.supervisor515.mywiki.ui.WikiTheme
+import java.io.File
+import java.util.TimeZone
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -56,8 +67,6 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
-import java.io.File
-import java.util.TimeZone
 
 private const val PHONE = "ko-rKR-w390dp-h844dp-xhdpi"
 
@@ -74,6 +83,7 @@ class WikiScreenTest {
     private lateinit var database: WikiDatabase
     private lateinit var model: WikiModel
     private lateinit var nav: Navigator
+    private val ai = FakeAssistant()
     private val wiki get() = model.wiki.value!!
 
     @Before fun seoul() = TimeZone.setDefault(TimeZone.getTimeZone("Asia/Seoul"))
@@ -83,14 +93,15 @@ class WikiScreenTest {
         database.close()
     }
 
-    private fun start(route: Route = Route.Root(Tab.HOME), sheet: Sheet? = null, sample: Boolean = true, before: suspend WikiStore.() -> Unit = {}) {
+    private fun start(
+        route: Route = Route.Root(Tab.HOME), sheet: Sheet? = null, sample: Boolean = true, before: suspend WikiStore.() -> Unit = {}) {
         database = openWikiDatabase(context, "screen.db")
         val store = WikiStore(database.dao(), { SampleWiki.now })
         runBlocking {
             if (sample) store.change { SampleWiki.change }
             store.before()
         }
-        model = WikiModel(store, Photos(File(context.filesDir, "photos")), scope)
+        model = WikiModel(store, Photos(File(context.filesDir, "photos")), Tidying(store, ai, scope, clock = { SampleWiki.now }), scope)
         nav = Navigator(NavState(sheet = sheet))
         if (route != Route.Root(Tab.HOME)) if (route is Route.Root) nav.root(route.tab) else nav.open(route)
         if (sheet != null) nav.open(sheet)
@@ -98,7 +109,7 @@ class WikiScreenTest {
             WikiTheme {
                 MainScreen(
                     ConnectionState(account = AccountState.SignedIn("tester@example.com", planEnabled = true)),
-                    TrialState(), "0.2.1", Actions(), model, navigator = nav, clock = { SampleWiki.now },
+                    "0.2.1", Actions(), model, navigator = nav, clock = { SampleWiki.now },
                 )
             }
         }
@@ -116,7 +127,7 @@ class WikiScreenTest {
     private fun see(text: String) = until { compose.onAllNodesWithText(text, substring = true).fetchSemanticsNodes().isNotEmpty() }
 
     private fun click(text: String) {
-        see(text)
+        until { compose.onAllNodesWithText(text).fetchSemanticsNodes().isNotEmpty() }
         compose.onNodeWithText(text).performClick()
     }
 
@@ -184,8 +195,9 @@ class WikiScreenTest {
         shot("search")
     }
 
-    /** 쓰기 → 저장 → 문서에 넣기 → 취소 → 다시 적용 */
+    /** 연결하지 않았을 때: 쓰기 → 저장 → 문서에 넣기 → 취소 → 다시 적용 */
     @Test fun writePlaceUndo() {
+        ai.connected = false
         start()
         click("쓰기")
         until { compose.onAllNodesWithText("완료").fetchSemanticsNodes().isNotEmpty() }
@@ -198,7 +210,8 @@ class WikiScreenTest {
         shot("saved")
         assertTrue(runBlocking { model.store.drafts() }.isEmpty())
         assertEquals("김치찌개에 두부 넣음", wiki.waiting.single().text)
-        click("문서에 넣기")
+        see("ChatGPT를 연결하면 정리할게요.")
+        nav.open(Sheet.Place(13))
         see("어느 문서에 넣을까요?")
         shot("sheet_place")
         compose.onNodeWithText("김치찌개").performClick()
@@ -213,6 +226,7 @@ class WikiScreenTest {
     }
 
     @Test fun appendToDocument() {
+        ai.connected = false
         start(Route.Doc(6))
         click("이 문서에 보탤 내용 쓰기")
         see("‘팥죽’에 보태기")
@@ -228,6 +242,7 @@ class WikiScreenTest {
         see("조리법")
         scrollTo(hasContentDescription("조리법 편집"))
         compose.onNodeWithContentDescription("조리법 편집").performClick()
+        click("직접 고치기")
         see("[^2]")
         shot("edit")
         compose.onNodeWithContentDescription("글").performTextReplacement("50분간 끓인다.")
@@ -263,6 +278,7 @@ class WikiScreenTest {
 
     /** 쓰던 글이 있는데 다른 제목으로 쓰기 시작해도 앞의 글을 잃지 않는다. */
     @Test fun startingAnotherKeepsTheDraft() {
+        ai.connected = false
         start(Route.NoDoc("쌀뜨물")) { saveDraft(Draft.NEW, Draft("쓰다 만 글")) }
         click("이 제목으로 쓰기")
         until { nav.top.route == Route.Write }
@@ -312,5 +328,116 @@ class WikiScreenTest {
         assertTrue(compose.onAllNodesWithText("3.1. 참치 시대").fetchSemanticsNodes().isEmpty())
         nav.jumpTo = 3
         see("3.1. 참치 시대")
+    }
+
+    private fun write(text: String) {
+        click("쓰기")
+        until { compose.onAllNodesWithText("완료").fetchSemanticsNodes().isNotEmpty() }
+        compose.onNode(hasSetTextAction()).performTextInput(text)
+        click("완료")
+    }
+
+    /** 쓰기 → 정리 중 → 결과 → 문서 하나만 되돌리기 → 다시 적용 → 모두 되돌리기 */
+    @Test fun tidyAndUndo() {
+        ai.gate = CompletableDeferred()
+        start()
+        write(FakeAssistant.MEMO)
+        see("메모를 정리하고 있어요")
+        shot("tidying")
+        click("대문으로 가기")
+        see("글을 다듬는 중")
+        see("문서를 새로 만듦")
+        shot("home_tidying")
+        ai.gate!!.complete(Unit)
+        click("보기")
+        see("메모 하나로 문서 2개가 자랐어요")
+        see("국물 이야기 추가")
+        shot("result")
+        compose.onNodeWithContentDescription("쌀뜨물 되돌리기").performScrollTo().performClick()
+        until { wiki.find("쌀뜨물") == null }
+        see("쌀뜨물, 되돌림")
+        click("다시 적용")
+        until { wiki.find("쌀뜨물") != null }
+        click("모두 되돌리기")
+        until { wiki.waiting.size == 1 }
+        assertTrue("국물이 진해졌다" !in wiki.byId.getValue(1).content.body)
+        see("다시 정리하기")
+    }
+
+    /** 정리한 뒤에 내가 고친 문서는 되돌리기 전에 묻는다. */
+    @Test fun undoAsksAboutLaterEdits() {
+        start()
+        write(FakeAssistant.MEMO)
+        see("메모 하나로 문서 2개가 자랐어요")
+        model.change(null) { now -> edit(1, byId.getValue(1).rev, null, byId.getValue(1).editable(null) + "\n내가 덧붙임.", now) }
+        until { "내가 덧붙임." in wiki.byId.getValue(1).content.body }
+        click("모두 되돌리기")
+        see("정리한 뒤에 고친 문서가 있어요")
+        shot("sheet_conflict")
+        click("이 문서는 두고 되돌리기")
+        until { wiki.find("쌀뜨물") == null }
+        assertTrue("내가 덧붙임." in wiki.byId.getValue(1).content.body)
+    }
+
+    @Test fun limitIsExplained() {
+        ai.answer = { FakeAssistant.problem(ProblemKind.USAGE_LIMIT) }
+        start()
+        write("김치찌개 끓임")
+        see("ChatGPT 사용 한도에 닿았어요.")
+        shot("saved_limit")
+        click("대문으로 가기")
+        see("Manage usage")
+        see("문서를 새로 만듦")
+        shot("home_limit")
+        ai.answer = { if (it.name == "review") Review() else Written() }
+        click("다시 시도")
+        until { wiki.waiting.isEmpty() }
+        click("보기")
+        see("원문을 그대로 두었어요")
+        shot("result_as_written")
+    }
+
+    @Test fun oldMemosAreTidiedTogether() {
+        start(Route.Memos(waitingOnly = true)) { repeat(2) { i -> change { now -> saveMemo("김치찌개 메모 $i", emptyList(), now) } } }
+        ai.answer = { if (it.name == "review") Review() else Written() }
+        click("모두 정리하기")
+        until { wiki.waiting.isEmpty() }
+        assertEquals(2, model.jobs.value.size)
+    }
+
+    @Test fun modeIsRememberedForTheMemo() {
+        ai.answer = { Found("김치찌개") }
+        start(Route.Write)
+        compose.onNodeWithContentDescription("글").performTextInput("그대로 넣을 글")
+        click("정리 방식: 알아서")
+        see("알맞은 문서에 넣기만 해요")
+        shot("sheet_mode")
+        click("원문 그대로")
+        click("완료")
+        until { wiki.waiting.isEmpty() && wiki.memos.first().text == "그대로 넣을 글" }
+        assertEquals(TidyMode.RAW, model.jobs.value.values.single().task.mode)
+        assertTrue("- 그대로 넣을 글[^13]" in wiki.byId.getValue(1).content.body)
+    }
+
+    @Test fun sectionCanBeTouchedUp() {
+        ai.answer = { if (it.name == "shorten") Shortened("첫 김치찌개에는 참치를 넣었고 별로였다.[^1]") else Written() }
+        start(Route.Doc(1), Sheet.Section(1, 3))
+        see("짧게 줄이기")
+        shot("sheet_section")
+        click("드립 빼기")
+        until { "참치는 잘못이 없다" !in wiki.byId.getValue(1).content.body }
+        nav.open(Sheet.Section(1, 3))
+        click("짧게 줄이기")
+        until { "첫 김치찌개에는 참치를 넣었고 별로였다." in wiki.byId.getValue(1).content.body }
+        until { nav.sheet == null }
+        nav.open(Sheet.Section(1, 1))
+        click("사실이 틀려요")
+        see("어디가 틀렸나요?")
+        compose.onNodeWithContentDescription("맞는 내용").performTextInput("한 포기를 넣고 50분간 끓인다")
+        shot("sheet_fact")
+        click("바로잡기")
+        until { "한 포기를 넣고 50분간 끓인다[^13]" in wiki.byId.getValue(1).content.body }
+        // 같은 메모로 쓴 다른 문서도 살펴본다.
+        until { model.jobs.value[13]?.report != null }
     }
 }

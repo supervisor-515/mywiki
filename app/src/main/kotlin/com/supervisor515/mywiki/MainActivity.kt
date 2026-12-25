@@ -24,6 +24,8 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.core.content.IntentCompat
 import androidx.core.net.toUri
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.supervisor515.mywiki.core.wiki.plain
+import com.supervisor515.mywiki.tidy.TidyNotice
 import com.supervisor515.mywiki.ui.Actions
 import com.supervisor515.mywiki.ui.MainScreen
 import com.supervisor515.mywiki.ui.Navigator
@@ -57,6 +59,19 @@ class MainActivity : ComponentActivity() {
     /** 다른 앱에서 글을 받아 쓰기 화면을 열어야 한다. */
     private val openWriting = mutableStateOf(false)
 
+    /** 알림을 눌러 이 메모의 정리 결과를 보러 왔다. */
+    private val openResult = mutableStateOf<Long?>(null)
+
+    override fun onStart() {
+        super.onStart()
+        container.visible = true
+    }
+
+    override fun onStop() {
+        container.visible = false
+        super.onStop()
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
@@ -69,11 +84,12 @@ class MainActivity : ComponentActivity() {
             dismissPlanNotice = connection::dismissPlanNotice,
             chooseModel = connection::chooseModel,
             reloadModels = connection::loadModels,
-            runTrial = connection::runTrial,
-            testRefresh = connection::testRefresh,
             openUrl = ::openUrl,
             export = { saveFile.launch("마이위키 ${LocalDate.now()}.zip") },
+            share = ::share,
             setLook = container.prefs::setLook,
+            setTidy = container.prefs::setTidy,
+            setWelcomed = container.prefs::setWelcomed,
         )
         setContent {
             val look by container.prefs.look.collectAsStateWithLifecycle()
@@ -88,13 +104,21 @@ class MainActivity : ComponentActivity() {
                     openWriting.value = false
                     navigator.open(Route.Write)
                 }
+                openResult.value?.let { memoId ->
+                    LaunchedEffect(memoId) {
+                        openResult.value = null
+                        navigator.open(Route.Saved(memoId))
+                    }
+                }
                 MainScreen(
                     connection = connection.state.collectAsStateWithLifecycle().value,
-                    trial = connection.trial.collectAsStateWithLifecycle().value,
                     version = BuildConfig.VERSION_NAME,
                     actions = actions,
                     model = container.model,
                     look = look,
+                    lab = container.lab,
+                    tidy = container.prefs.tidy.collectAsStateWithLifecycle().value,
+                    welcomed = container.prefs.welcomed.collectAsStateWithLifecycle().value,
                     navigator = navigator,
                 )
             }
@@ -107,6 +131,10 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun receive(intent: Intent) {
+        if (intent.action == TidyNotice.ACTION_RESULT) {
+            openResult.value = intent.getLongExtra(TidyNotice.EXTRA_MEMO, 0).takeIf { it > 0 }
+            return
+        }
         val uris = when (intent.action) {
             Intent.ACTION_SEND -> listOfNotNull(IntentCompat.getParcelableExtra(intent, Intent.EXTRA_STREAM, Uri::class.java))
             Intent.ACTION_SEND_MULTIPLE ->
@@ -118,6 +146,11 @@ class MainActivity : ComponentActivity() {
             .distinct().joinToString("\n")
         if (text.isBlank() && uris.isEmpty()) return
         container.model.receive(text, uris.take(20), contentResolver) { openWriting.value = true }
+    }
+
+    private fun share(text: String) {
+        val send = Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, text)
+        startActivity(Intent.createChooser(send, null))
     }
 
     private fun openUrl(url: String) {

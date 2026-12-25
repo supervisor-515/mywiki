@@ -1,0 +1,121 @@
+package com.supervisor515.mywiki.core.tidy
+
+import com.supervisor515.mywiki.core.wiki.InfoRow
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
+
+/** 찾기 단계의 답 */
+@Serializable
+data class Found(
+    /** 메모가 들어갈 문서 */
+    val home: String,
+    /** 함께 고칠 만한, 이미 있는 문서 */
+    val related: List<String> = emptyList(),
+    /** 맞춤법만 고친 메모 */
+    val corrected: String = "",
+)
+
+/** 쓰기 단계의 답. 문서 전체가 아니라 바뀐 단락만 담는다. */
+@Serializable
+data class Written(
+    val documents: List<WrittenDocument> = emptyList(),
+    val newCategories: List<NewCategory> = emptyList(),
+)
+
+@Serializable
+data class NewCategory(val name: String, val parent: String? = null, val description: String = "")
+
+@Serializable
+data class WrittenDocument(
+    val title: String,
+    /** 역사에 남길 편집 요약 */
+    val summary: String,
+    val categories: List<String> = emptyList(),
+    val parent: String? = null,
+    /** 이 문서로 넘겨줄 다른 이름 */
+    val aliases: List<String> = emptyList(),
+    /** 정보상자 전체 */
+    val info: List<InfoRow> = emptyList(),
+    val sections: List<WrittenSection> = emptyList(),
+)
+
+/**
+ * @property at 바꿀 단락 번호. null이면 새 단락
+ * @property after 새 단락을 넣을 자리의 앞 단락 번호. null이면 맨 뒤
+ */
+@Serializable
+data class WrittenSection(
+    val at: String? = null,
+    val after: String? = null,
+    val level: Int = 2,
+    val heading: String,
+    val text: String,
+)
+
+/** 검수 단계의 답 */
+@Serializable
+data class Review(val problems: List<Problem> = emptyList()) {
+    @Serializable
+    data class Problem(val sentence: String, val why: String)
+}
+
+@Serializable
+data class Shortened(val text: String)
+
+internal val lenient = Json { ignoreUnknownKeys = true }
+
+/** 형식을 강제하지 못한 답은 앞뒤에 다른 글이 붙을 수 있다. */
+internal inline fun <reified T> parseAnswer(text: String): T? {
+    val from = text.indexOf('{')
+    val to = text.lastIndexOf('}')
+    if (from < 0 || to < from) return null
+    return try {
+        lenient.decodeFromString<T>(text.substring(from, to + 1))
+    } catch (_: IllegalArgumentException) {
+        null
+    }
+}
+
+/** 강제할 답의 형식. 모든 칸이 꼭 있어야 하므로, 비울 수 있는 칸은 null을 허락한다. */
+internal object Schema {
+    private val text = type("string")
+    private val maybe = buildJsonObject { put("type", JsonArray(listOf("string", "null").map(::JsonPrimitive))) }
+
+    private fun type(name: String) = buildJsonObject { put("type", name) }
+    private fun list(of: JsonObject) = buildJsonObject {
+        put("type", "array")
+        put("items", of)
+    }
+
+    private fun record(vararg fields: Pair<String, JsonObject>) = buildJsonObject {
+        put("type", "object")
+        put("properties", JsonObject(fields.toMap()))
+        put("required", JsonArray(fields.map { JsonPrimitive(it.first) }))
+        put("additionalProperties", false)
+    }
+
+    val found = record("home" to text, "related" to list(text), "corrected" to text)
+    val written = record(
+        "documents" to list(
+            record(
+                "title" to text,
+                "summary" to text,
+                "categories" to list(text),
+                "parent" to maybe,
+                "aliases" to list(text),
+                "info" to list(record("name" to text, "value" to text)),
+                "sections" to list(
+                    record("at" to maybe, "after" to maybe, "level" to type("integer"), "heading" to text, "text" to text),
+                ),
+            ),
+        ),
+        "newCategories" to list(record("name" to text, "parent" to maybe, "description" to text)),
+    )
+    val review = record("problems" to list(record("sentence" to text, "why" to text)))
+    val shortened = record("text" to text)
+}

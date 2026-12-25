@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
@@ -18,7 +19,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.input.InputTransformation
 import androidx.compose.foundation.text.input.maxLengthReject
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -40,15 +40,15 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.supervisor515.mywiki.R
+import com.supervisor515.mywiki.core.tidy.TidyMode
 import com.supervisor515.mywiki.core.wiki.Editor
 import com.supervisor515.mywiki.core.wiki.MAX_DRAFT
-import com.supervisor515.mywiki.core.wiki.cleanTitle
 import com.supervisor515.mywiki.core.wiki.editable
 import com.supervisor515.mywiki.core.wiki.suggest
 import com.supervisor515.mywiki.data.Draft
 
 @Composable
-fun WriteScreen() {
+fun WriteScreen(defaultMode: TidyMode) {
     val ui = ui
     val model = ui.model
     val drafts by model.drafts.collectAsStateWithLifecycle()
@@ -66,9 +66,8 @@ fun WriteScreen() {
             TopBar(icon = R.drawable.ic_close, iconLabel = "닫기", onIcon = ui.nav::back) {
                 if (!draft.isBlank && saved[Draft.NEW] == draft) Text("저장됨", style = type.meta, color = colors.ink3)
                 TextAction("완료", enabled = !draft.isBlank) {
-                    model.submitNew { memo, title ->
-                        if (title == null) ui.nav.replace(Route.Saved(memo.id))
-                        else model.wiki.value?.find(cleanTitle(title))?.let { ui.nav.replace(Route.Doc(it.id)) }
+                    model.submitNew { memo, docId ->
+                        ui.nav.replace(if (docId == null) Route.Saved(memo.id) else Route.Doc(docId))
                     }
                 }
             }
@@ -90,6 +89,9 @@ fun WriteScreen() {
                     }
                 }
             }
+        },
+        tools = {
+            TextAction("정리 방식: ${(draft.mode ?: defaultMode).label()}", color = colors.ink2, style = type.chip) { ui.nav.open(Sheet.Mode) }
         },
         onPhoto = { pick.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) },
     )
@@ -152,6 +154,7 @@ private fun Editor(
     placeholder: String,
     header: @Composable () -> Unit,
     below: @Composable () -> Unit,
+    tools: @Composable () -> Unit = {},
     onPhoto: (() -> Unit)? = null,
 ) {
     val ui = ui
@@ -189,37 +192,14 @@ private fun Editor(
             ) { names.forEach { Chip(it) { insert("[[$it]]", open) } } }
         }
         Line()
-        Row(Modifier.padding(horizontal = Space.x1, vertical = 2.dp)) {
+        Row(Modifier.padding(horizontal = Space.x1, vertical = 2.dp), verticalAlignment = Alignment.CenterVertically) {
             if (onPhoto != null) IconAction(R.drawable.ic_photo, "사진 넣기", onClick = onPhoto)
             IconAction(R.drawable.ic_link, "문서 링크 넣기") { insert("[[") }
             IconAction(R.drawable.ic_list, "목록 넣기") {
                 insert(if (before.isEmpty() || before.endsWith('\n')) "- " else "\n- ")
             }
-        }
-    }
-}
-
-/** 완료를 누른 뒤 */
-@Composable
-fun SavedScreen(memoId: Long) {
-    val ui = ui
-    val memo = ui.wiki.memoById[memoId] ?: return
-    val home = { ui.nav.root(Tab.HOME) }
-    BackHandler(onBack = home)
-    Column(Modifier.fillMaxSize()) {
-        TopBar(icon = R.drawable.ic_close, iconLabel = "닫기", onIcon = home)
-        Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).screenPadding()) {
-            Text("메모를 저장했어요", Modifier.semantics { heading() }, style = type.screenTitle, color = colors.ink)
-            Text(
-                if (memo.waiting) "AI 정리는 다음 버전에 들어가요. 그때 한꺼번에 정리하거나, 지금 직접 넣을 수 있어요."
-                else "문서에 넣었어요.",
-                Modifier.padding(top = Space.x2, bottom = Space.x5), style = type.row, color = colors.ink2,
-            )
-            MemoBox(memo)
-        }
-        Foot {
-            if (memo.waiting) WikiButton("문서에 넣기", Modifier.weight(1f)) { ui.nav.open(Sheet.Place(memo.id)) }
-            WikiButton("확인", Modifier.weight(1f), primary = true, onClick = home)
+            Spacer(Modifier.weight(1f))
+            tools()
         }
     }
 }

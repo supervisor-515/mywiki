@@ -131,10 +131,7 @@ private fun Reader(doc: Document, marked: Set<String>, old: Boolean) {
                     is DocItem.Heading -> SectionHeading(
                         doc.sections[item.index], doc.foldKey(item.index) in folded,
                         onFold = { doc.foldKey(item.index).let { folded = if (it in folded) folded - it else folded + it } },
-                        onEdit = if (old) null else ({
-                            ui.model.startEditing(doc.id, item.index)
-                            nav.open(Route.Edit(doc.id))
-                        }),
+                        onEdit = if (old) null else ({ nav.open(Sheet.Section(doc.id, item.index)) }),
                     )
                     is DocItem.Line -> BodyLine(item.text, doc, marked)
                     DocItem.Foot -> DocFoot(doc, old)

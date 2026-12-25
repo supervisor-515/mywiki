@@ -5,6 +5,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
@@ -13,12 +14,14 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.supervisor515.mywiki.core.wiki.Category
 import com.supervisor515.mywiki.core.wiki.Document
 import com.supervisor515.mywiki.core.wiki.Memo
@@ -26,6 +29,7 @@ import com.supervisor515.mywiki.core.wiki.Wiki
 import com.supervisor515.mywiki.core.wiki.byInitial
 import com.supervisor515.mywiki.core.wiki.photoIn
 import com.supervisor515.mywiki.core.wiki.plain
+import com.supervisor515.mywiki.data.TidyJob
 
 @Composable
 fun CategoriesTab() {
@@ -162,6 +166,7 @@ fun MemosScreen(route: Route.Memos) {
     val ui = ui
     val wiki = ui.wiki
     val doc = route.docId?.let(wiki.byId::get)
+    val jobs by ui.model.jobs.collectAsStateWithLifecycle()
     val memos = remember(wiki, route) {
         when {
             doc != null -> doc.memoIds.mapNotNull(wiki.memoById::get).sortedByDescending { it.at }
@@ -171,6 +176,10 @@ fun MemosScreen(route: Route.Memos) {
     }
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = Space.x6)) {
         item { Quiet((if (doc != null) "‘${doc.title}’ 문서의 근거가 된 메모예요. " else "") + "쓴 그대로 보관하고, AI가 고치지 않아요.") }
+        val idle = if (route.waitingOnly) memos.filter { jobs[it.id]?.state != TidyJob.State.QUEUED } else emptyList()
+        if (idle.isNotEmpty() && ui.model.tidying.connected) item {
+            WikiButton("모두 정리하기", Modifier.screenPadding().padding(bottom = Space.x4).fillMaxWidth()) { ui.model.tidy(idle.map { it.id }) }
+        }
         if (memos.isEmpty()) item { Quiet(if (route.waitingOnly) "자리를 기다리는 메모가 없어요." else "아직 메모가 없어요.") }
         items(memos, key = { it.id }) { memo ->
             Column(Modifier.screenPadding().padding(bottom = 18.dp)) {
@@ -187,8 +196,14 @@ fun MemosScreen(route: Route.Memos) {
 fun MemoUses(memo: Memo) {
     val ui = ui
     val uses = ui.wiki.usesOf(memo)
+    val jobs by ui.model.jobs.collectAsStateWithLifecycle()
     when {
-        memo.waiting -> TextAction("문서에 넣기", style = type.support) { ui.nav.open(Sheet.Place(memo.id)) }
+        memo.waiting && jobs[memo.id]?.state == TidyJob.State.QUEUED ->
+            TextAction("정리를 기다리는 중", style = type.support) { ui.nav.open(Route.Saved(memo.id)) }
+        memo.waiting -> Row {
+            if (ui.model.tidying.connected) TextAction("정리하기", style = type.support) { ui.model.tidy(listOf(memo.id)) }
+            TextAction("문서에 넣기", style = type.support) { ui.nav.open(Sheet.Place(memo.id)) }
+        }
         uses.isEmpty() -> Text(
             "지금은 어느 문서에도 쓰이지 않아요", Modifier.padding(top = 5.dp), style = type.support, color = colors.ink2,
         )

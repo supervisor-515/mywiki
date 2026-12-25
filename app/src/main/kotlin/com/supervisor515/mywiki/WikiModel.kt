@@ -3,21 +3,35 @@ package com.supervisor515.mywiki
 import android.content.ContentResolver
 import android.database.SQLException
 import android.net.Uri
+import com.supervisor515.mywiki.core.tidy.TidyFailed
+import com.supervisor515.mywiki.core.tidy.TidyMode
+import com.supervisor515.mywiki.core.tidy.TidyTask
+import com.supervisor515.mywiki.core.tidy.correct
+import com.supervisor515.mywiki.core.tidy.refsIn
 import com.supervisor515.mywiki.core.wiki.Change
 import com.supervisor515.mywiki.core.wiki.EditRefused
 import com.supervisor515.mywiki.core.wiki.MAX_DRAFT
 import com.supervisor515.mywiki.core.wiki.Memo
-import com.supervisor515.mywiki.core.wiki.prepareSearch
 import com.supervisor515.mywiki.core.wiki.Undo
 import com.supervisor515.mywiki.core.wiki.Wiki
-import com.supervisor515.mywiki.core.wiki.editable
 import com.supervisor515.mywiki.core.wiki.edit
+import com.supervisor515.mywiki.core.wiki.editable
 import com.supervisor515.mywiki.core.wiki.place
+import com.supervisor515.mywiki.core.wiki.prepareSearch
 import com.supervisor515.mywiki.core.wiki.revert
 import com.supervisor515.mywiki.core.wiki.saveMemo
+import com.supervisor515.mywiki.core.wiki.setCategories
 import com.supervisor515.mywiki.data.Draft
 import com.supervisor515.mywiki.data.Photos
+import com.supervisor515.mywiki.data.Records
+import com.supervisor515.mywiki.data.TidyJob
 import com.supervisor515.mywiki.data.WikiStore
+import com.supervisor515.mywiki.tidy.AssistantProblem
+import com.supervisor515.mywiki.tidy.Tidying
+import com.supervisor515.mywiki.ui.message
+import java.io.IOException
+import java.io.OutputStream
+import java.time.ZoneId
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -28,20 +42,26 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import java.io.IOException
-import java.io.OutputStream
-import java.time.ZoneId
 
-/** 아래쪽에 잠깐 뜨는 알림. [undo]가 있으면 취소 버튼이 함께 나온다. */
-class Message(val text: String, val undo: Undo? = null, val undoLabel: String = "취소")
+/**
+ * 아래쪽에 잠깐 뜨는 알림. [undo]가 있으면 취소 버튼이 함께 나온다.
+ * @property undone 되돌린 정리 작업. 다시 적용할 때 쓴다.
+ * @property result 이 메모를 정리한 결과를 볼 수 있다.
+ */
+class Message(
+    val text: String, val undo: Undo? = null, val undoLabel: String = "취소", val undone: TidyJob? = null, val result: Long? = null,
+)
 
 /** 화면이 위키에 할 수 있는 일. 실패하면 [message]로 알리고, 쓰던 글은 그대로 둔다. */
 class WikiModel(
     val store: WikiStore,
     val photos: Photos,
+    val tidying: Tidying,
     private val scope: CoroutineScope,
+    private val defaultMode: () -> TidyMode = { TidyMode.AUTO },
 ) {
     val wiki: StateFlow<Wiki?> = store.wiki
+    val jobs: StateFlow<Map<Long, TidyJob>> = store.jobs
     val message = MutableStateFlow<Message?>(null)
 
     /** 아직 읽는 중이면 null */
@@ -55,6 +75,7 @@ class WikiModel(
     init {
         scope.launch {
             store.load()
+            if (jobs.value.values.any { it.state == TidyJob.State.QUEUED }) tidying.start()
             withContext(Dispatchers.Default) { wiki.value?.prepareSearch() }
         }
         scope.launch {
@@ -86,35 +107,104 @@ class WikiModel(
 
     private fun draft(id: Long) = draftState.value?.get(id)
 
-    private suspend fun finish(id: Long, edit: suspend Wiki.(now: Long) -> Change?): Change? {
-        val change = store.change(finishDraft = id, edit)
+    private suspend fun finish(
+        id: Long, records: (Change) -> Records = { Records() }, edit: suspend Wiki.(now: Long) -> Change?,
+    ): Change? {
+        val change = store.change(finishDraft = id, records, edit)
         setDraft(id, null)
         return change
     }
 
-    /** 새 글을 저장한다. 제목이 정해져 있으면 문서에 넣고, 아니면 자리를 기다리는 메모로 둔다. */
-    fun submitNew(onSaved: (Memo, title: String?) -> Unit) = attempt {
+    /**
+     * 메모를 저장하고 같은 순간에 정리할 차례에 세운다.
+     * 넣을 문서가 정해져 있고 AI가 필요 없으면 바로 넣는다.
+     */
+    private suspend fun submit(id: Long, draft: Draft, title: String?): Change? {
+        val mode = draft.mode ?: defaultMode()
+        val direct = tidying.jobFor(0, mode, title) == null
+        val change = finish(id, records = { change ->
+            Records(listOfNotNull(tidying.jobFor(change.memos.single().id, mode, title).takeUnless { direct }))
+        }) { now ->
+            val saved = saveMemo(draft.text, draft.photos, now)
+            if (direct) (this + saved).place(saved.memos.single(), title!!, now) else saved
+        }
+        if (!direct) tidying.start()
+        return change
+    }
+
+    /** 새 글을 저장한다. [onSaved]의 문서는 AI 없이 바로 넣었을 때만 있다. */
+    fun submitNew(onSaved: (Memo, docId: Long?) -> Unit) = attempt {
         val draft = draft(Draft.NEW)?.takeUnless { it.isBlank } ?: return@attempt
-        val change = finish(Draft.NEW) { now -> write(draft, draft.title, now) } ?: return@attempt
-        onSaved(change.memos.single(), draft.title)
-        draft.title?.let { message.value = Message("‘${change.documents.single().title}’ 문서에 넣었어요", change.undo) }
+        val change = submit(Draft.NEW, draft, draft.title) ?: return@attempt
+        val doc = change.documents.singleOrNull()
+        onSaved(change.memos.single(), doc?.id)
+        if (doc != null) message.value = Message("‘${doc.title}’ 문서에 넣었어요", change.undo)
     }
 
     /** 읽던 문서에 한 줄 보탠다. */
     fun append(docId: Long, onSaved: () -> Unit) = attempt {
         val draft = draft(docId)?.takeUnless { it.isBlank } ?: return@attempt
-        val change = finish(docId) { now -> write(draft, byId.getValue(docId).title, now) }
+        val change = submit(docId, draft, wiki.value!!.byId.getValue(docId).title) ?: return@attempt
         onSaved()
-        message.value = Message("문서에 보탰어요", change?.undo)
+        message.value = if (change.documents.isEmpty()) Message("저장했어요. 알맞은 단락에 넣을게요") else Message("문서에 보탰어요", change.undo)
     }
 
-    private fun Wiki.write(draft: Draft, title: String?, now: Long): Change {
-        val saved = saveMemo(draft.text, draft.photos, now)
-        return if (title == null) saved else (this + saved).place(saved.memos.single(), title, now)
+    /** 이미 저장된 메모를 정리한다. */
+    fun tidy(memoIds: List<Long>) = attempt {
+        store.queue(memoIds.map { id -> TidyJob(TidyTask(id, jobs.value[id]?.task?.mode ?: defaultMode(), jobs.value[id]?.task?.target)) })
+        tidying.start()
+    }
+
+    /** 한도나 연결 때문에 멈춘 정리를 다시 해 본다. */
+    fun retryTidying() {
+        tidying.start()
+    }
+
+    /** 정리한 문서 가운데 [docIds]를 되돌린다. */
+    fun undoTidy(memoId: Long, docIds: Set<Long>, onDone: () -> Unit = {}) = attempt {
+        val job = jobs.value[memoId] ?: return@attempt
+        val change = store.undoTidy(memoId, docIds) ?: return@attempt
+        onDone()
+        val rest = jobs.value[memoId]?.report?.live.orEmpty().isNotEmpty()
+        message.value = Message(if (rest) "고른 문서를 되돌렸어요" else "되돌렸어요", change.undo, "다시 적용", undone = job)
+    }
+
+    fun shorten(docId: Long, section: Int, onDone: () -> Unit) = scope.launch {
+        guard {
+            message.value = try {
+                val change = tidying.shorten(docId, section)
+                if (change == null) Message("그 사이 문서가 바뀌었어요. 확인하고 다시 해 주세요") else Message("짧게 줄였어요", change.undo)
+            } catch (_: TidyFailed) {
+                Message("내용을 잃지 않고 더 줄이지 못했어요")
+            } catch (e: AssistantProblem) {
+                Message(e.problem.message())
+            }
+        }
+        onDone()
+    }
+
+    /** 틀린 문장을 바로잡고, 같은 메모로 쓴 다른 문서도 살펴보게 한다. */
+    fun correct(docId: Long, section: Int, wrong: String, right: String, onDone: () -> Unit) = attempt {
+        val doc = wiki.value!!.byId.getValue(docId)
+        val refs = refsIn(wrong).toSet()
+        val others = wiki.value!!.documents.any { it.id != docId && !it.locked && it.memoIds.any(refs::contains) }
+        val follow = others && tidying.connected
+        val change = store.change(records = { change ->
+            Records(if (follow) listOf(TidyJob(TidyTask(change.memos.single().id, TidyMode.AUTO, doc.title, wrong))) else emptyList())
+        }) { now -> correct(docId, section, wrong, right, now) }
+        onDone()
+        if (follow) tidying.start()
+        message.value = Message(if (follow) "바로잡았어요. 다른 문서도 살펴볼게요" else "바로잡았어요", change?.undo)
     }
 
     fun place(memoId: Long, title: String, onDone: (docId: Long) -> Unit) = attempt {
-        val change = store.change { now -> place(memoById.getValue(memoId), title, now) } ?: return@attempt
+        val old = jobs.value[memoId]?.report?.items?.firstOrNull()?.let { wiki.value?.byId?.get(it.docId)?.title }
+        val change = store.change(records = { change ->
+            // AI가 고른 자리를 되돌리고 다른 곳에 넣었으면 다음에 참고하게 적어 둔다.
+            val to = change.documents.single().title
+            val text = wiki.value!!.memoById.getValue(memoId).text.lineSequence().first().take(60)
+            Records(dropJob = memoId, rule = if (old != null && old != to) "“$text” 메모를 ‘$old’ 대신 ‘$to’ 문서에 넣었다." else null)
+        }) { now -> place(memoById.getValue(memoId), title, now) } ?: return@attempt
         val doc = change.documents.single()
         onDone(doc.id)
         message.value = Message("‘${doc.title}’ 문서에 넣었어요", change.undo)
@@ -173,6 +263,16 @@ class WikiModel(
         message.value = Message("r${n}로 되돌렸어요", change?.undo)
     }
 
+    fun setCategories(docId: Long, categories: List<String>, onDone: () -> Unit) = attempt {
+        val doc = wiki.value!!.byId.getValue(docId)
+        fun names(list: List<String>) = list.joinToString(", ").ifEmpty { "없음" }
+        val change = store.change(records = {
+            Records(rule = "‘${doc.title}’ 문서의 분류를 ‘${names(doc.content.categories)}’에서 ‘${names(categories)}’(으)로 고쳤다.")
+        }) { now -> setCategories(docId, categories, now) }
+        onDone()
+        if (change != null) message.value = Message("분류를 고쳤어요", change.undo)
+    }
+
     /** 그 밖의 한 번에 끝나는 일 */
     fun change(text: String?, onDone: () -> Unit = {}, edit: Wiki.(now: Long) -> Change?) = attempt {
         val change = store.change { now -> edit(now) }
@@ -180,9 +280,15 @@ class WikiModel(
         if (change != null && text != null) message.value = Message(text, change.undo)
     }
 
-    fun undo(undo: Undo) = attempt {
-        val change = store.undo(undo)
-        message.value = Message("취소했어요", change?.undo, "다시 적용")
+    fun undo(message: Message) = attempt {
+        val undo = message.undo ?: return@attempt
+        if (message.undone != null) {
+            store.redoTidy(undo, message.undone)
+            this.message.value = Message("다시 적용했어요")
+        } else {
+            val change = store.undo(undo)
+            this.message.value = Message("취소했어요", change?.undo, "다시 적용")
+        }
     }
 
     fun export(open: () -> OutputStream?) = attempt {

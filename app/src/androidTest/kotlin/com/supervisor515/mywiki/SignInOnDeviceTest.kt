@@ -6,8 +6,10 @@ import androidx.test.platform.app.InstrumentationRegistry
 import com.supervisor515.mywiki.core.FakeOpenAi
 import com.supervisor515.mywiki.core.ai.ChatGptClient
 import com.supervisor515.mywiki.core.auth.ChatGptAuth
+import com.supervisor515.mywiki.core.tidy.Prompt
 import com.supervisor515.mywiki.signin.SignInController
 import com.supervisor515.mywiki.signin.SignInService
+import java.io.File
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -16,6 +18,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
+import kotlinx.serialization.json.JsonObject
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.junit.Assert.assertEquals
@@ -23,7 +26,6 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
-import java.io.File
 
 /** 진짜 안드로이드의 보안 저장소, 포그라운드 서비스, 127.0.0.1 접속으로 로그인 전체를 확인한다. */
 @RunWith(AndroidJUnit4::class)
@@ -59,8 +61,8 @@ class SignInOnDeviceTest {
                     val restarted = connect()
                     val state = restarted.state.first { it.models.isNotEmpty() }
                     assertTrue((state.account as AccountState.SignedIn).planEnabled)
-                    restarted.runTrial("메모")
-                    assertEquals("안녕하세요", restarted.trial.first { it.answer != null }.text)
+                    val prompt = Prompt("write", "규칙", "메모", JsonObject(emptyMap()))
+                    assertEquals("안녕하세요", restarted.ask(restarted.model(), prompt).text)
                 }
             }
         }

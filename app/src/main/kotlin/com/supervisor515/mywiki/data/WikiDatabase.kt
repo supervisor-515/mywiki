@@ -1,6 +1,7 @@
 package com.supervisor515.mywiki.data
 
 import android.content.Context
+import androidx.room.AutoMigration
 import androidx.room.Dao
 import androidx.room.Database
 import androidx.room.Entity
@@ -14,6 +15,10 @@ import androidx.room.Upsert
 import androidx.sqlite.db.SupportSQLiteDatabase
 import androidx.sqlite.db.SupportSQLiteOpenHelper
 import androidx.sqlite.db.framework.FrameworkSQLiteOpenHelperFactory
+import com.supervisor515.mywiki.core.tidy.TidyMode
+import com.supervisor515.mywiki.core.tidy.TidyProgress
+import com.supervisor515.mywiki.core.tidy.TidyReport
+import com.supervisor515.mywiki.core.tidy.TidyTask
 import com.supervisor515.mywiki.core.wiki.Category
 import com.supervisor515.mywiki.core.wiki.Change
 import com.supervisor515.mywiki.core.wiki.Content
@@ -21,8 +26,8 @@ import com.supervisor515.mywiki.core.wiki.Document
 import com.supervisor515.mywiki.core.wiki.Editor
 import com.supervisor515.mywiki.core.wiki.Memo
 import com.supervisor515.mywiki.core.wiki.Revision
-import kotlinx.serialization.json.Json
 import java.io.File
+import kotlinx.serialization.json.Json
 
 /** 지금 내용은 [rev]번 판에 있다. */
 @Entity(tableName = "document")
@@ -65,7 +70,29 @@ data class DraftRow(
     val title: String?,
     val rev: Int?,
     val section: Int?,
+    /** 정리 방식. 비어 있으면 설정을 따른다. */
+    val mode: String? = null,
 )
+
+/** 메모를 AI로 정리하는 일. 뜻은 [TidyJob]에 있다. */
+@Entity(tableName = "tidy")
+data class TidyRow(
+    @PrimaryKey val memoId: Long,
+    val state: String,
+    val mode: String,
+    val target: String?,
+    val wrong: String?,
+    val tries: Int,
+    val problem: String?,
+    /** [TidyProgress]를 JSON으로 적은 것 */
+    val progress: String,
+    /** [TidyReport]를 JSON으로 적은 것 */
+    val report: String?,
+)
+
+/** 사용자가 배치를 고쳐 준 기록. 다음 정리 때 AI에게 알려 준다. */
+@Entity(tableName = "rule")
+data class RuleRow(@PrimaryKey(autoGenerate = true) val id: Long, val text: String)
 
 /** 내용을 뺀 판. 목록에는 이것으로 충분하다. */
 data class RevisionHead(
@@ -94,6 +121,8 @@ abstract class WikiDao {
     @Query("SELECT * FROM redirect") abstract suspend fun redirects(): List<RedirectRow>
     @Query("SELECT * FROM category ORDER BY rowid") abstract suspend fun categories(): List<CategoryRow>
     @Query("SELECT * FROM draft") abstract suspend fun drafts(): List<DraftRow>
+    @Query("SELECT * FROM tidy") abstract suspend fun jobs(): List<TidyRow>
+    @Query("SELECT text FROM rule ORDER BY id DESC LIMIT :limit") abstract suspend fun rules(limit: Int): List<String>
 
     @Query("SELECT * FROM revision WHERE docId = :docId AND n = :n") abstract suspend fun revision(docId: Long, n: Int): RevisionRow?
     @Query("SELECT * FROM revision WHERE docId = :docId ORDER BY n") abstract suspend fun revisions(docId: Long): List<RevisionRow>
@@ -112,8 +141,12 @@ abstract class WikiDao {
     @Upsert abstract suspend fun putDraft(row: DraftRow)
     @Query("DELETE FROM draft WHERE id = :id") abstract suspend fun dropDraft(id: Long)
 
+    @Upsert abstract suspend fun putJobs(rows: List<TidyRow>)
+    @Query("DELETE FROM tidy WHERE memoId = :memoId") protected abstract suspend fun dropJob(memoId: Long)
+    @Insert protected abstract suspend fun addRule(row: RuleRow)
+
     @Transaction
-    open suspend fun apply(change: Change, finishDraft: Long?) {
+    open suspend fun apply(change: Change, finishDraft: Long?, records: Records) {
         addRevisions(change.revisions.map(Revision::toRow))
         putDocuments(change.documents.map(Document::toRow))
         putMemos(change.memos.map(Memo::toRow))
@@ -122,14 +155,19 @@ abstract class WikiDao {
         putRedirects(put.map { RedirectRow(it.key, it.value!!) })
         putCategories(change.categories.map { CategoryRow(it.name, it.parent, it.description) })
         if (finishDraft != null) dropDraft(finishDraft)
+        records.dropJob?.let { dropJob(it) }
+        putJobs(records.jobs.map(TidyJob::toRow))
+        records.rule?.let { addRule(RuleRow(0, it)) }
     }
 }
 
 @Database(
-    version = 1,
+    version = 2,
     entities = [
         DocumentRow::class, RevisionRow::class, MemoRow::class, RedirectRow::class, CategoryRow::class, DraftRow::class,
+        TidyRow::class, RuleRow::class,
     ],
+    autoMigrations = [AutoMigration(from = 1, to = 2)],
 )
 abstract class WikiDatabase : RoomDatabase() {
     abstract fun dao(): WikiDao
@@ -146,7 +184,20 @@ private fun Memo.toRow() = MemoRow(id, at, text, photos.toLines(), waiting)
 private fun Revision.toRow() =
     RevisionRow(docId, n, at, by.name, summary, delta, gone, json.encodeToString(Content.serializer(), content))
 
-internal fun DraftRow.toDraft() = Draft(text, photos.toNames(), title, rev, section)
+internal fun DraftRow.toDraft() =
+    Draft(text, photos.toNames(), title, rev, section, mode?.let { name -> TidyMode.entries.find { it.name == name } })
+
+internal fun TidyJob.toRow() = TidyRow(
+    task.memoId, state.name, task.mode.name, task.target, task.wrong, tries, problem,
+    json.encodeToString(TidyProgress.serializer(), progress), report?.let { json.encodeToString(TidyReport.serializer(), it) },
+)
+
+internal fun TidyRow.toJob() = TidyJob(
+    TidyTask(memoId, TidyMode.valueOf(mode), target, wrong), TidyJob.State.valueOf(state),
+    json.decodeFromString(TidyProgress.serializer(), progress), report?.let { json.decodeFromString(TidyReport.serializer(), it) },
+    tries, problem,
+)
+
 internal fun MemoRow.toMemo() = Memo(id, at, text, photos.toNames(), waiting)
 internal fun CategoryRow.toCategory() = Category(name, parent, description)
 internal fun RevisionRow.toRevision() =

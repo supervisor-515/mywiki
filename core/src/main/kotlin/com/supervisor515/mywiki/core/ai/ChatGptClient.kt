@@ -11,6 +11,7 @@ import kotlinx.serialization.json.addJsonObject
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonArray
+import kotlinx.serialization.json.putJsonObject
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -69,6 +70,7 @@ class ChatGptClient(
     }
 
     /**
+     * @param schema 있으면 답을 이 JSON 형식에 맞추게 한다. 모델이 이 기능을 받지 않으면 형식 없이 다시 보낸다.
      * @param onText 지금까지 받은 전체 글. 통신 스레드에서 불린다.
      * @return `response.completed`까지 받은 온전한 답변. 중간에 끊기면 예외를 던진다.
      */
@@ -76,21 +78,40 @@ class ChatGptClient(
         model: String,
         instructions: String,
         input: String,
+        schema: JsonObject? = null,
         onText: (String) -> Unit = {},
     ): Answer {
-        val body = buildJsonObject {
-            put("model", model)
-            put("instructions", instructions)
-            putJsonArray("input") {
-                addJsonObject {
-                    put("role", "user")
-                    put("content", input)
-                }
+        suspend fun send(schema: JsonObject?): Answer {
+            val body = request(model, instructions, input, schema).toString().toRequestBody("application/json".toMediaType())
+            return authorized("responses", { post(body) }) { readStream(it, onText) }
+        }
+        return try {
+            send(schema)
+        } catch (e: AiException) {
+            if (schema == null || e.failure != AiFailure.BAD_REQUEST) throw e
+            send(null)
+        }
+    }
+
+    private fun request(model: String, instructions: String, input: String, schema: JsonObject?) = buildJsonObject {
+        put("model", model)
+        put("instructions", if (schema == null) instructions else "$instructions\n\n답은 정해진 JSON 형식으로만 쓴다.\n$schema")
+        putJsonArray("input") {
+            addJsonObject {
+                put("role", "user")
+                put("content", input)
             }
-            put("store", false)
-            put("stream", true)
-        }.toString().toRequestBody("application/json".toMediaType())
-        return authorized("responses", { post(body) }) { readStream(it, onText) }
+        }
+        if (schema != null) putJsonObject("text") {
+            putJsonObject("format") {
+                put("type", "json_schema")
+                put("name", "answer")
+                put("strict", true)
+                put("schema", schema)
+            }
+        }
+        put("store", false)
+        put("stream", true)
     }
 
     private fun readStream(response: Response, onText: (String) -> Unit): Answer {

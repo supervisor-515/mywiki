@@ -42,6 +42,7 @@ import com.supervisor515.mywiki.core.wiki.frontPage
 import com.supervisor515.mywiki.core.wiki.photoIn
 import com.supervisor515.mywiki.data.Draft
 import com.supervisor515.mywiki.data.RevisionHead
+import com.supervisor515.mywiki.data.TidyJob
 import java.time.ZoneId
 
 @Composable
@@ -50,6 +51,7 @@ fun HomeScreen(connected: Boolean) {
     val wiki = ui.wiki
     val drafts by ui.model.drafts.collectAsStateWithLifecycle()
     val draft = drafts?.get(Draft.NEW)?.takeUnless { it.isBlank }
+    val jobs by ui.model.jobs.collectAsStateWithLifecycle()
     val page = remember(wiki, ui.dates.today) { wiki.frontPage(ui.dates.today, ZoneId.systemDefault()) }
     val recent = rememberRecent(Editor.entries, 4)
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 96.dp)) {
@@ -62,6 +64,7 @@ fun HomeScreen(connected: Boolean) {
                 )
             }
         }
+        item { TidyBanner() }
         if (wiki.documents.isEmpty()) {
             item { EmptyWiki() }
         } else {
@@ -78,8 +81,9 @@ fun HomeScreen(connected: Boolean) {
             }
         }
         if (draft != null) item { ListRow("쓰던 글", sub = draft.preview(), trailing = "이어 쓰기") { ui.write() } }
-        if (wiki.waiting.isNotEmpty()) item {
-            ListRow("자리를 기다리는 메모", sub = "아직 문서에 넣지 않은 메모예요", trailing = "${wiki.waiting.size}개") {
+        val left = wiki.waiting.count { jobs[it.id]?.state != TidyJob.State.QUEUED }
+        if (left > 0) item {
+            ListRow("자리를 기다리는 메모", sub = "아직 문서에 넣지 않은 메모예요", trailing = "${left}개") {
                 ui.nav.open(Route.Memos(waitingOnly = true))
             }
         }
@@ -89,7 +93,7 @@ fun HomeScreen(connected: Boolean) {
             }
         }
         if (!connected) item {
-            ListRow("ChatGPT 연결", sub = "연결해 두면 AI 정리가 나왔을 때 바로 쓸 수 있어요") { ui.nav.root(Tab.SETTINGS) }
+            ListRow("ChatGPT 연결", sub = "연결하면 메모를 알맞은 문서에 넣고 다듬어요") { ui.nav.root(Tab.SETTINGS) }
         }
         page.featured?.let { doc ->
             item {

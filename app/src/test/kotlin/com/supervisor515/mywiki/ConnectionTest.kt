@@ -5,8 +5,11 @@ import com.supervisor515.mywiki.core.FakeOpenAi
 import com.supervisor515.mywiki.core.MemoryAuthStore
 import com.supervisor515.mywiki.core.ai.ChatGptClient
 import com.supervisor515.mywiki.core.auth.ChatGptAuth
+import com.supervisor515.mywiki.core.tidy.Prompt
 import com.supervisor515.mywiki.signin.SignInController
 import com.supervisor515.mywiki.signin.SignInStatus
+import com.supervisor515.mywiki.tidy.AssistantProblem
+import java.util.concurrent.CopyOnWriteArrayList
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -15,17 +18,18 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
+import kotlinx.serialization.json.JsonObject
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
-import java.util.concurrent.CopyOnWriteArrayList
 
 /** 가짜 OpenAI와 가짜 브라우저로 로그인부터 답변, 로그아웃까지 이어 본다. */
 @RunWith(RobolectricTestRunner::class)
@@ -75,14 +79,10 @@ class ConnectionTest {
         val restored = again.until { it.models.isNotEmpty() }
         assertEquals("smart", restored.model?.slug)
         assertFalse(restored.showPlanNotice)
-        again.runTrial("메모")
-        val done = withTimeout(10_000) { again.trial.first { it.answer != null } }
-        assertEquals("안녕하세요", done.text)
-        assertEquals(200, done.answer?.usage?.total)
-
-        again.testRefresh()
-        withTimeout(10_000) { again.trial.first { it.refresh == TrialState.Refresh.DONE } }
-        assertEquals("refresh-2", store.saved?.account?.tokens?.refresh)
+        assertEquals("smart", again.model())
+        val answer = again.ask("smart", PROMPT)
+        assertEquals("안녕하세요", answer.text)
+        assertEquals(200, answer.usage?.total)
 
         again.signOut()
         again.until { it.account is AccountState.SignedOut && it.models.isEmpty() }
@@ -117,9 +117,18 @@ class ConnectionTest {
         val connection = connect()
         connection.signIn()
         connection.until { it.models.isNotEmpty() }
-        connection.runTrial("메모")
-        val trial = withTimeout(10_000) { connection.trial.first { it.problem != null } }
-        assertEquals(ProblemKind.USAGE_LIMIT, trial.problem?.kind)
-        assertFalse(trial.running)
+        assertThrows(AssistantProblem::class.java) { runBlocking { connection.ask(connection.model(), PROMPT) } }.let {
+            assertEquals(ProblemKind.USAGE_LIMIT, it.problem.kind)
+        }
+    }
+
+    @Test fun `로그인하지 않았으면 묻지 않는다`() = runBlocking {
+        val connection = connect()
+        val problem = assertThrows(AssistantProblem::class.java) { runBlocking { connection.model() } }.problem
+        assertEquals(ProblemKind.SIGN_IN_AGAIN, problem.kind)
+        connection.until { it.account is AccountState.SignedOut }
+        assertFalse(connection.connected)
     }
 }
+
+private val PROMPT = Prompt("write", "규칙", "메모", JsonObject(emptyMap()))

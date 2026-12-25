@@ -5,12 +5,14 @@ import com.supervisor515.mywiki.core.ai.AiFailure
 import com.supervisor515.mywiki.core.ai.Answer
 import com.supervisor515.mywiki.core.ai.ChatGptClient
 import com.supervisor515.mywiki.core.ai.Model
-import com.supervisor515.mywiki.core.ai.TrialPrompt
 import com.supervisor515.mywiki.core.auth.AuthException
 import com.supervisor515.mywiki.core.auth.AuthFailure
 import com.supervisor515.mywiki.core.auth.ChatGptAuth
+import com.supervisor515.mywiki.core.tidy.Prompt
 import com.supervisor515.mywiki.signin.SignInController
 import com.supervisor515.mywiki.signin.SignInStatus
+import com.supervisor515.mywiki.tidy.Assistant
+import com.supervisor515.mywiki.tidy.AssistantProblem
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -18,6 +20,7 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
@@ -43,18 +46,6 @@ sealed interface AccountState {
     data class SignedIn(val email: String?, val planEnabled: Boolean) : AccountState
 }
 
-data class TrialState(
-    val running: Boolean = false,
-    val text: String = "",
-    val answer: Answer? = null,
-    val model: String = "",
-    val seconds: Double = 0.0,
-    val problem: Problem? = null,
-    val refresh: Refresh? = null,
-) {
-    enum class Refresh { RUNNING, DONE }
-}
-
 enum class ProblemKind { SIGN_IN_AGAIN, USAGE_LIMIT, NOT_ALLOWED, TEMPORARY, INCOMPLETE, BUG }
 
 /** @property code 문제를 찾을 때 쓰는 진단 문자열. 비밀은 들어가지 않는다. */
@@ -67,13 +58,9 @@ class Connection(
     private val signIn: SignInController,
     private val prefs: Prefs,
     private val scope: CoroutineScope,
-) {
+) : Assistant {
     private val local = MutableStateFlow(ConnectionState(chosenModel = prefs.model))
-    private val trialState = MutableStateFlow(TrialState())
     private var modelsJob: Job? = null
-    private var trialJob: Job? = null
-
-    val trial: StateFlow<TrialState> = trialState
 
     private val account = auth.state.map { state ->
         val account = state?.account
@@ -108,10 +95,8 @@ class Connection(
     fun cancelSignIn() = signIn.cancel()
 
     fun signOut() {
-        trialJob?.cancel()
         scope.launch {
             val confirmed = auth.signOut()
-            trialState.value = TrialState()
             local.update { it.copy(signOutUnconfirmed = !confirmed) }
         }
     }
@@ -137,48 +122,48 @@ class Connection(
         }
     }
 
-    fun runTrial(memo: String) {
-        val model = state.value.model ?: return
-        trialJob?.cancel()
-        trialJob = scope.launch {
-            val started = System.nanoTime()
-            fun elapsed() = (System.nanoTime() - started) / 1e9
-            trialState.value = TrialState(running = true, model = model.name)
-            guard({ problem ->
-                trialState.update { it.copy(running = false, problem = problem, seconds = elapsed()) }
-            }) {
-                val answer = client.ask(model.slug, TrialPrompt.INSTRUCTIONS, memo) { text ->
-                    trialState.update { if (it.running) it.copy(text = text) else it }
-                }
-                trialState.value = TrialState(
-                    text = answer.text, answer = answer, model = model.name, seconds = elapsed(),
-                )
-            }
+    override val connected
+        get() = when (val account = state.value.account) {
+            AccountState.Loading -> true
+            is AccountState.SignedOut -> false
+            is AccountState.SignedIn -> account.planEnabled
         }
+
+    override suspend fun model(): String {
+        when (val account = account.first { it !is AccountState.Loading }) {
+            is AccountState.SignedIn -> if (!account.planEnabled) throw AssistantProblem(Problem(ProblemKind.NOT_ALLOWED, "plan_off"))
+            else -> throw AssistantProblem(Problem(ProblemKind.SIGN_IN_AGAIN, "signed_out"))
+        }
+        if (local.value.models.isEmpty()) {
+            val models = translate { client.models() }
+            local.update { it.copy(models = models, modelsProblem = null) }
+        }
+        return local.value.model?.slug ?: throw AssistantProblem(Problem(ProblemKind.NOT_ALLOWED, "no_models"))
     }
 
-    fun testRefresh() {
-        if (trialState.value.refresh == TrialState.Refresh.RUNNING) return
-        scope.launch {
-            trialState.update { it.copy(refresh = TrialState.Refresh.RUNNING, problem = null) }
-            guard({ problem -> trialState.update { it.copy(refresh = null, problem = problem) } }) {
-                auth.refreshNow()
-                trialState.update { it.copy(refresh = TrialState.Refresh.DONE) }
-            }
-        }
-    }
+    override suspend fun ask(model: String, prompt: Prompt): Answer =
+        translate { client.ask(model, prompt.instructions, prompt.input, prompt.schema) }
 }
 
 private suspend fun guard(onProblem: (Problem) -> Unit, block: suspend () -> Unit) {
     try {
-        block()
+        translate { block() }
+    } catch (e: AssistantProblem) {
+        onProblem(e.problem)
+    }
+}
+
+/** 통신에서 생긴 문제를 화면과 정리 작업이 아는 [Problem]으로 바꾼다. */
+private suspend fun <T> translate(block: suspend () -> T): T {
+    try {
+        return block()
     } catch (e: AuthException) {
         val kind = when (e.failure) {
             AuthFailure.SIGN_IN_AGAIN -> ProblemKind.SIGN_IN_AGAIN
             AuthFailure.NETWORK -> ProblemKind.TEMPORARY
             else -> ProblemKind.BUG
         }
-        onProblem(Problem(kind, e.code))
+        throw AssistantProblem(Problem(kind, e.code))
     } catch (e: AiException) {
         val kind = when (e.failure) {
             AiFailure.USAGE_LIMIT -> ProblemKind.USAGE_LIMIT
@@ -188,6 +173,6 @@ private suspend fun guard(onProblem: (Problem) -> Unit, block: suspend () -> Uni
             AiFailure.INCOMPLETE -> ProblemKind.INCOMPLETE
             AiFailure.BAD_REQUEST -> ProblemKind.BUG
         }
-        onProblem(Problem(kind, listOfNotNull(e.code, e.requestId).joinToString(" · ")))
+        throw AssistantProblem(Problem(kind, listOfNotNull(e.code, e.requestId).joinToString(" · ")))
     }
 }

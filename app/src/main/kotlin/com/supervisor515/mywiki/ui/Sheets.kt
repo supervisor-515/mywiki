@@ -41,7 +41,9 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.supervisor515.mywiki.R
+import com.supervisor515.mywiki.core.tidy.TidyMode
 import com.supervisor515.mywiki.core.wiki.Revision
+import com.supervisor515.mywiki.core.wiki.Section
 import com.supervisor515.mywiki.core.wiki.cleanTitle
 import com.supervisor515.mywiki.core.wiki.delete
 import com.supervisor515.mywiki.core.wiki.rename
@@ -54,7 +56,7 @@ import kotlinx.coroutines.withContext
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun SheetHost() {
+fun SheetHost(defaultMode: TidyMode) {
     val ui = ui
     val nav = ui.nav
     val sheet = nav.sheet ?: return
@@ -83,6 +85,10 @@ fun SheetHost() {
                 is Sheet.Rename -> RenameSheet(sheet.docId)
                 is Sheet.RevisionMenu -> RevisionSheet(sheet.docId, sheet.n)
                 is Sheet.Place -> PlaceSheet(sheet.memoId)
+                is Sheet.Section -> SectionSheet(sheet.docId, sheet.index)
+                is Sheet.Fact -> FactSheet(sheet.docId, sheet.index)
+                is Sheet.Conflict -> ConflictSheet(sheet.memoId, sheet.docIds)
+                Sheet.Mode -> ModeSheet(defaultMode)
                 Sheet.FontLicense -> LicenseSheet()
             }
         } }
@@ -90,12 +96,12 @@ fun SheetHost() {
 }
 
 @Composable
-private fun SheetTitle(text: String) = Text(
+fun SheetTitle(text: String) = Text(
     text, Modifier.screenPadding().padding(bottom = Space.x2).semantics { heading() }, style = type.barTitle, color = colors.ink,
 )
 
 @Composable
-private fun SheetButton(text: String, enabled: Boolean = true, onClick: () -> Unit) =
+fun SheetButton(text: String, enabled: Boolean = true, onClick: () -> Unit) =
     WikiButton(text, Modifier.screenPadding().padding(top = Space.x4).fillMaxWidth(), primary = true, enabled = enabled, onClick = onClick)
 
 @Composable
@@ -225,7 +231,7 @@ private fun CategoriesSheet(docId: Long) {
     SheetButton("저장") {
         add()
         val categories = chosen
-        ui.model.change("분류를 고쳤어요", { ui.nav.open(null) }) { now -> setCategories(docId, categories, now) }
+        ui.model.setCategories(docId, categories) { ui.nav.open(null) }
     }
 }
 

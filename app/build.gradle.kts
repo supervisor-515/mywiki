@@ -99,6 +99,7 @@ dependencies {
     implementation(libs.androidx.core)
     implementation(libs.androidx.browser)
     implementation(libs.androidx.exifinterface)
+    implementation(libs.androidx.work.runtime)
     implementation(libs.coroutines.android)
     implementation(libs.serialization.json)
     implementation(libs.room.runtime)

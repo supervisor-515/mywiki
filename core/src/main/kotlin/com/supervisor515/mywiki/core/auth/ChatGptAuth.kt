@@ -167,12 +167,6 @@ class ChatGptAuth(
         if (fresh && tokens.access != rejected) tokens.access else refreshLocked(account, tokens)
     }
 
-    /** 만료 전이라도 갱신한다. 연결 시험에 쓴다. */
-    suspend fun refreshNow() {
-        val token = load().account?.tokens?.access
-        accessToken(rejected = token)
-    }
-
     // 갱신 토큰은 한 번 쓰면 바뀐다. 요청을 보낸 뒤에는 새 토큰을 저장할 때까지 취소되지 않게 한다.
     private suspend fun refreshLocked(account: Account, tokens: Tokens): String = withContext(NonCancellable) {
         val refresh = tokens.refresh ?: signedOut(account, "no_refresh_token")

@@ -1,0 +1,109 @@
+package com.supervisor515.mywiki.core.tidy
+
+import com.supervisor515.mywiki.core.wiki.Change
+import com.supervisor515.mywiki.core.wiki.Revision
+import com.supervisor515.mywiki.core.wiki.Undo
+import com.supervisor515.mywiki.core.wiki.Wiki
+import com.supervisor515.mywiki.core.wiki.undo
+import kotlinx.serialization.Serializable
+
+/** 농담의 양 */
+enum class Tone { MILD, NORMAL, SPICY }
+
+/** 글마다 고르는 정리 방식 */
+enum class TidyMode {
+    /** 고른 드립 수위에 맞춰 다듬는다. */
+    AUTO,
+    SERIOUS,
+
+    /** 문장은 그대로 두고 맞춤법만 고친다. */
+    SPELL,
+
+    /** 알맞은 문서에 넣기만 한다. */
+    RAW,
+}
+
+/**
+ * 메모 하나를 정리하는 일
+ * @property target 넣을 문서가 정해져 있으면 그 제목
+ * @property wrong 사용자가 틀렸다고 한 문장. 있으면 메모는 이미 문서에 들어 있고, 다른 문서의 같은 내용만 고친다.
+ */
+@Serializable
+data class TidyTask(val memoId: Long, val mode: TidyMode, val target: String? = null, val wrong: String? = null)
+
+/**
+ * @property near 메모가 들어갈 문서 말고 이웃 문서도 고친다.
+ * @property rules 사용자가 배치를 고쳐 준 기록
+ */
+data class TidyOptions(val tone: Tone = Tone.NORMAL, val near: Boolean = true, val rules: List<String> = emptyList())
+
+enum class TidyStep { FIND, WRITE, REVIEW }
+
+/** 여기까지 한 일. 중간에 끊기면 이어서 한다. */
+@Serializable
+data class TidyProgress(
+    val step: TidyStep = TidyStep.FIND,
+    /** AI에게 보여 줄 문서. 앞의 것일수록 메모와 가깝다. */
+    val documents: List<String> = emptyList(),
+    /** 찾기 단계에서 정한, 메모가 들어갈 제목 */
+    val home: String? = null,
+    val written: Written? = null,
+    /** [written]을 쓸 때 보여 준 문서의 판 */
+    val base: Map<Long, Int> = emptyMap(),
+    val rewritten: Boolean = false,
+    val calls: Int = 0,
+    val tokens: Int = 0,
+)
+
+/** 정리하고 나서 화면에 보여 주고 되돌리는 데 필요한 것 */
+@Serializable
+data class TidyReport(
+    val items: List<Item> = emptyList(),
+    val redirects: List<String> = emptyList(),
+    /** AI 수정 금지라서 고치지 않은 문서 */
+    val skipped: List<String> = emptyList(),
+    /** 검수를 넘지 못해 쓴 그대로 넣었다. */
+    val asWritten: Boolean = false,
+    val problems: List<String> = emptyList(),
+    val undo: Undo = Undo(emptyMap()),
+    val model: String = "",
+    val prompt: Int = 0,
+    val calls: Int = 0,
+    val tokens: Int = 0,
+) {
+    @Serializable
+    data class Item(val docId: Long, val n: Int, val fresh: Boolean, val undone: Boolean = false)
+
+    val live get() = items.filterNot { it.undone }
+    val undone get() = items.isNotEmpty() && live.isEmpty()
+
+    /** 정리한 뒤에 다시 바뀐 문서 */
+    fun changedSince(wiki: Wiki): List<Item> = live.filter { wiki.byId[it.docId]?.rev != it.n }
+}
+
+class Tidied(val change: Change, val report: TidyReport)
+
+/** 다른 때의 위키에서 만든 [change]를 지금 위키에 그대로 넣어도 되는지 */
+fun Wiki.accepts(change: Change): Boolean =
+    change.revisions.all { (byId[it.docId]?.rev ?: 0) == it.n - 1 } &&
+        change.documents.all { doc -> doc.gone || find(doc.title).let { it == null || it.id == doc.id } } &&
+        change.redirects.all { (title, id) -> id == null || find(title).let { it == null || it.id == id } } &&
+        change.memos.all { it.id in memoById } &&
+        change.documents.flatMap { it.content.categories }.all { name -> name in categories || change.categories.any { it.name == name } }
+
+/**
+ * 정리한 것을 되돌린다. 남는 문서가 없을 때만 메모와 넘겨주기도 되돌린다.
+ * @param docIds 되돌릴 문서. 그 뒤에 고친 내용이 있으면 함께 사라진다.
+ * @param before 각 문서의, 정리하기 바로 앞 판
+ */
+fun Wiki.undoTidy(report: TidyReport, docIds: Set<Long>, before: Map<Long, Revision>, now: Long): Tidied {
+    val chosen = report.live.filter { it.docId in docIds }
+    val all = chosen.size == report.live.size
+    val undo = Undo(
+        revisions = chosen.associate { it.docId to byId.getValue(it.docId).rev },
+        redirects = if (all) report.undo.redirects else emptyMap(),
+        waiting = if (all) report.undo.waiting else emptyMap(),
+    )
+    val items = report.items.map { if (it in chosen) it.copy(undone = true) else it }
+    return Tidied(undo(undo, before, now), report.copy(items = items))
+}

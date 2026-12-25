@@ -20,6 +20,7 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Before
@@ -65,6 +66,20 @@ class ChatGptClientTest {
         assertEquals("김치찌개는 맛있다", answer.text)
         assertEquals(listOf("김치찌개", "김치찌개는 맛있다"), seen)
         assertEquals(Usage(input = 120, cachedInput = 20, output = 80, reasoning = 30), answer.usage)
+    }
+
+    @Test fun `답의 형식을 정하고 받아 주지 않으면 형식 없이 다시 보낸다`() = runBlocking {
+        val schema = parseObject("""{"type":"object"}""")!!
+        client.ask("fast", "규칙", "메모", schema)
+        val format = parseObject(server.responseBodies.single())!!.getValue("text").toString()
+        assertTrue(format, "\"json_schema\"" in format && "\"strict\":true" in format)
+        var calls = 0
+        server.responses = {
+            if (calls++ == 0) FakeOpenAi.apiError(400, "subscription_sharing_unsupported_capability") else FakeOpenAi.stream(FakeOpenAi.completed("{}"))
+        }
+        assertEquals("{}", client.ask("fast", "규칙", "메모", schema).text)
+        assertFalse("text" in parseObject(server.responseBodies.last())!!.keys)
+        assertEquals(2, calls)
     }
 
     @Test fun `요금제 연결에서 허용하는 값만 보낸다`() = runBlocking {

@@ -1,5 +1,7 @@
 package com.supervisor515.mywiki.core.wiki
 
+import kotlinx.serialization.Serializable
+
 /** 위키에 한꺼번에 일어나는 일. 저장소는 이것을 통째로 저장하거나 하나도 저장하지 않는다. */
 data class Change(
     val documents: List<Document> = emptyList(),
@@ -12,6 +14,7 @@ data class Change(
 )
 
 /** 방금 한 일을 취소하는 데 필요한 것. 취소를 다시 취소할 수도 있다. */
+@Serializable
 data class Undo(
     /** 문서와, 그 일로 만들어진 판 번호 */
     val revisions: Map<Long, Int>,
@@ -45,19 +48,19 @@ fun Wiki.newMemo(text: String, photos: List<String>, now: Long): Memo {
 fun Wiki.saveMemo(text: String, photos: List<String>, now: Long) = Change(memos = listOf(newMemo(text, photos, now)))
 
 /** 메모를 쓴 그대로 [title] 문서에 넣는다. 없는 문서면 새로 만든다. */
-fun Wiki.place(memo: Memo, title: String, now: Long): Change {
+fun Wiki.place(memo: Memo, title: String, now: Long, by: Editor = Editor.ME): Change {
     val name = cleanTitle(title)
     if (name.isEmpty()) throw EditRefused(EditRefused.Reason.TITLE_EMPTY)
     val lines = memo.text.split('\n').filter { it.isNotBlank() }.map { asWritten(it) + "[^${memo.id}]" } +
         memo.photos.map { "![사진](photo:$it)" }
     val doc = find(name)
     val change = if (doc == null) {
-        create(name, "문서를 새로 만듦", Content(body = "## 개요\n" + lines.joinToString("\n")), now)
+        create(name, by, "문서를 새로 만듦", Content(body = "## 개요\n" + lines.joinToString("\n")), now)
     } else {
         val body = lines.fold(doc.content.body) { body, line ->
             addTo(body, APPENDED, if (photoIn(line) != null) line else "- " + line.removePrefix("- "))
         }
-        revise(doc, Editor.ME, "새 메모 추가", doc.content.copy(body = body), now)
+        revise(doc, by, "새 메모 추가", doc.content.copy(body = body), now)
     }
     return change.copy(
         memos = listOf(memo.copy(waiting = false)),
@@ -66,7 +69,7 @@ fun Wiki.place(memo: Memo, title: String, now: Long): Change {
 }
 
 /** 메모 속 글자가 단락 제목, 각주, 사진으로 바뀌지 않게 한다. 링크와 취소선은 그대로 쓸 수 있다. */
-private fun asWritten(line: String) =
+internal fun asWritten(line: String) =
     line.trim().removeHeading().replace(Regex("""\[\^(?=\d+\])"""), "[").replace("](photo:", "] (photo:")
 
 private fun addTo(body: String, title: String, line: String): String {
@@ -81,11 +84,11 @@ private fun addTo(body: String, title: String, line: String): String {
     return sections.toBody()
 }
 
-private fun Wiki.create(title: String, summary: String, content: Content, now: Long): Change {
+internal fun Wiki.create(title: String, by: Editor, summary: String, content: Content, now: Long): Change {
     val old = findAny(title)
     val doc = old?.copy(gone = false)
         ?: Document((byId.keys.maxOrNull() ?: 0) + 1, title, Content(), rev = 0, updatedAt = now)
-    val change = revise(doc, Editor.ME, summary, content, now, sizeBefore = 0)
+    val change = revise(doc, by, summary, content, now, sizeBefore = 0)
     // 살아 있는 문서가 넘겨주기보다 먼저이므로 같은 이름의 넘겨주기는 필요 없다.
     if (title !in redirects) return change
     return change.copy(
@@ -94,7 +97,7 @@ private fun Wiki.create(title: String, summary: String, content: Content, now: L
     )
 }
 
-private fun revise(
+internal fun revise(
     doc: Document,
     by: Editor,
     summary: String,
@@ -159,9 +162,9 @@ fun Wiki.edit(docId: Long, rev: Int, section: Int?, text: String, now: Long): Ch
     return revise(doc, Editor.ME, summary, doc.content.copy(body = body), now).copy(memos = memos)
 }
 
-private fun fact(sentence: String) = plain(sentence).trim().removePrefix("-").trim()
+internal fun fact(sentence: String) = plain(sentence).trim().removePrefix("-").trim()
 
-private fun onlyLinks(sentence: String) =
+internal fun onlyLinks(sentence: String) =
     parseInline(sentence).let { spans -> spans.any { it.link != null } && spans.all { it.link != null || it.text.none(Char::isLetterOrDigit) } }
 
 fun Wiki.setCategories(docId: Long, categories: List<String>, now: Long): Change? {

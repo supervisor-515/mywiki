@@ -129,7 +129,7 @@ fun sentences(line: String): List<String> {
     return parts
 }
 
-internal fun isJoke(sentence: String) = sentence.trimStart().removePrefix("- ").startsWith("~~")
+fun isJoke(sentence: String) = sentence.trimStart().removePrefix("- ").startsWith("~~")
 
 /** 비교할 때의 단위: 분류, 정보상자 한 줄, 제목, 문장 */
 fun Content.units(): List<String> = buildList {

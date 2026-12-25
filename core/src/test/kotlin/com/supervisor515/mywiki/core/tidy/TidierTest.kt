@@ -1,0 +1,375 @@
+package com.supervisor515.mywiki.core.tidy
+
+import com.supervisor515.mywiki.core.SampleWiki
+import com.supervisor515.mywiki.core.ai.Answer
+import com.supervisor515.mywiki.core.wiki.Change
+import com.supervisor515.mywiki.core.wiki.Content
+import com.supervisor515.mywiki.core.wiki.Document
+import com.supervisor515.mywiki.core.wiki.Editor
+import com.supervisor515.mywiki.core.wiki.InfoRow
+import com.supervisor515.mywiki.core.wiki.Memo
+import com.supervisor515.mywiki.core.wiki.Revision
+import com.supervisor515.mywiki.core.wiki.Wiki
+import com.supervisor515.mywiki.core.wiki.saveMemo
+import com.supervisor515.mywiki.core.wiki.setLocked
+import kotlinx.coroutines.runBlocking
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertThrows
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import java.io.IOException
+import java.time.ZoneId
+import kotlin.random.Random
+
+private val SEOUL = ZoneId.of("Asia/Seoul")
+private const val MEMO = "김치찌개 또 끓임. 쌀뜨물 500ml 넣으니까 국물 진해짐. 역시 돼지고기"
+
+/** 정해 둔 답을 차례로 돌려주는 AI */
+private class Script(vararg answers: Any) {
+    val answers = ArrayDeque(answers.toList())
+    val prompts = ArrayList<Prompt>()
+
+    suspend fun ask(prompt: Prompt): Answer {
+        prompts += prompt
+        return when (val next = answers.removeFirstOrNull() ?: error("답이 모자람: ${prompt.name}")) {
+            is Exception -> throw next
+            is Written -> Answer(lenient.encodeToString(Written.serializer(), next), null)
+            is Review -> Answer(lenient.encodeToString(Review.serializer(), next), null)
+            is Found -> Answer(lenient.encodeToString(Found.serializer(), next), null)
+            else -> Answer(next.toString(), null)
+        }
+    }
+}
+
+private val OK = Review()
+
+class TidierTest {
+    private var wiki = Wiki() + SampleWiki.change
+    private var now = SampleWiki.now
+    private val revisions = SampleWiki.archive.revisions.associateByTo(HashMap()) { it.docId to it.n }
+
+    private fun memo(text: String = MEMO, photos: List<String> = emptyList()): Long {
+        val change = wiki.saveMemo(text, photos, now)
+        wiki += change
+        return change.memos.single().id
+    }
+
+    private fun tidy(
+        ai: Script, id: Long, mode: TidyMode = TidyMode.AUTO, target: String? = null,
+        options: TidyOptions = TidyOptions(), wrong: String? = null, from: TidyProgress = TidyProgress(), save: (TidyProgress) -> Unit = {},
+    ) = runBlocking { Tidier(SEOUL, ai::ask).run(wiki, TidyTask(id, mode, target, wrong), options, now, from) { save(it) } }
+
+    private fun apply(change: Change) {
+        change.revisions.forEach { check(revisions.put(it.docId to it.n, it) == null) }
+        wiki += change
+    }
+
+    private fun undo(report: TidyReport, ids: Set<Long> = report.items.mapTo(HashSet()) { it.docId }): TidyReport {
+        val before = report.items.mapNotNull { item -> revisions[item.docId to item.n - 1]?.let { item.docId to it } }.toMap()
+        val undone = wiki.undoTidy(report, ids, before, now)
+        apply(undone.change)
+        return undone.report
+    }
+
+    private fun section(text: String, at: String? = null, heading: String = "국물", after: String? = null, level: Int = 2) = WrittenSection(at, after, level, heading, text)
+    private fun stew(vararg sections: WrittenSection, info: List<InfoRow> = emptyList()) =
+        WrittenDocument("김치찌개", "국물 이야기 추가", info = info, sections = sections.toList())
+
+    private val broth = section("[[쌀뜨물]] 500ml를 넣었더니 국물이 진해졌다.[^13] ~~버리려던 물의 화려한 복귀~~ 역시 돼지고기가 낫다고 느꼈다.[^13]", after = "2", level = 3)
+
+    @Test fun `메모가 알맞은 단락에 들어가고 이웃 문서도 바뀐다`() {
+        val id = memo()
+        val before = wiki
+        val ai = Script(
+            Written(
+                listOf(
+                    stew(broth, info = listOf(InfoRow("국물", "[[쌀뜨물]]"), InfoRow("조리 횟수", "3회"))),
+                    WrittenDocument(
+                        "쌀뜨물", "문서를 새로 만듦", listOf("재료"), parent = "김치찌개", aliases = listOf("쌀 씻은 물", "묵은지"),
+                        sections = listOf(section("[[김치찌개]]에 넣으면 국물이 진해진다.[^13]", heading = "개요")),
+                    ),
+                    WrittenDocument("찌개", "횟수 고침", sections = listOf(section("- [[김치찌개]]: 세 번 끓였다.[^2][^13]\n- [[순두부찌개]]: 한 번 끓였다.[^12]\n- [[된장찌개]]: 다음에 끓일 예정이다.[^12]", at = "2.", heading = "목록"))),
+                ),
+            ),
+            OK,
+        )
+        val done = tidy(ai, id)
+        assertEquals(listOf("write", "review"), ai.prompts.map { it.name })
+        assertFalse(done.report.asWritten)
+        apply(done.change)
+
+        val doc = wiki.find("김치찌개")!!
+        assertEquals(listOf("1.", "2.", "2.1.", "3.", "3.1.", "3.2.", "4.", "5."), doc.sections.map { it.number })
+        assertEquals("국물", doc.sections[2].title)
+        assertEquals(before.find("김치찌개")!!.sections[1].lines, doc.sections[1].lines)
+        assertEquals(listOf("찌개", "김치 요리"), doc.content.categories)
+        assertEquals("김치찌개", wiki.byId[wiki.find("쌀뜨물")!!.parentId]!!.title)
+        assertEquals("쌀뜨물", wiki.find("쌀 씻은 물")!!.title)
+        assertEquals("이미 있는 제목은 별칭이 되지 않는다", 2L, wiki.find("묵은지")!!.id)
+        assertTrue(wiki.waiting.isEmpty())
+        assertEquals(MEMO, wiki.memoById.getValue(id).text)
+        assertTrue(done.change.revisions.all { it.by == Editor.AI })
+
+        // 하나만 되돌리면 나머지와 메모는 그대로다.
+        val part = undo(done.report, setOf(3))
+        assertEquals(before.byId.getValue(3).content, wiki.byId.getValue(3).content)
+        assertTrue(wiki.waiting.isEmpty())
+        assertFalse(part.undone)
+        val all = undo(part)
+        assertTrue(all.undone)
+        assertEquals(before.documents.map { it.title to it.content }, wiki.documents.map { it.title to it.content })
+        assertNull(wiki.find("쌀 씻은 물"))
+        assertEquals(listOf(id), wiki.waiting.map { it.id })
+    }
+
+    @Test fun `지어낸 숫자는 다시 쓰게 하고 그래도 틀리면 쓴 그대로 넣는다`() {
+        val bad = Written(listOf(stew(section("쌀뜨물 700ml를 넣었더니 국물이 진해졌다.[^13]"))))
+        val id = memo()
+        val ai = Script(bad, Written(listOf(stew(broth))), OK)
+        assertFalse(tidy(ai, id).report.asWritten)
+        assertTrue("700" in ai.prompts[1].input.substringAfter("앞선 답의 문제"))
+
+        val failed = tidy(Script(bad, bad), id)
+        assertTrue(failed.report.asWritten)
+        assertEquals(2, failed.report.calls)
+        apply(failed.change)
+        val added = wiki.find("김치찌개")!!.sections.single { it.title == "새로 보탠 내용" }
+        assertEquals(listOf("- $MEMO[^13]"), added.lines)
+        assertTrue(wiki.waiting.isEmpty())
+    }
+
+    @Test fun `AI 검수가 찾은 문제도 한 번만 다시 쓴다`() {
+        val id = memo()
+        val good = Written(listOf(stew(broth)))
+        val complaint = Review(listOf(Review.Problem("국물이 진해졌다.", "메모와 다르다")))
+        assertFalse(tidy(Script(good, complaint, good, OK), id).report.asWritten)
+        val failed = tidy(Script(good, complaint, good, complaint), id)
+        assertTrue(failed.report.asWritten)
+        assertEquals(4, failed.report.calls)
+    }
+
+    @Test fun `코드 검사가 막는 것들`() {
+        val id = memo("$MEMO\nhttps://example.com/a?b=1")
+        fun problems(vararg documents: WrittenDocument, categories: List<NewCategory> = emptyList()): String {
+            val ai = Script(Written(documents.toList(), categories), Written())
+            tidy(ai, id)
+            return if (ai.prompts.size == 1) "" else ai.prompts[1].input.substringAfter("앞선 답의 문제")
+        }
+        val link = " https://example.com/a?b=1"
+        fun with(text: String, at: String? = null, heading: String = "국물") = stew(section(text, at, heading))
+        assertTrue("사라졌다" in problems(with("쌀뜨물 500ml를 넣었다.[^13]$link", "2", "조리법")))
+        assertTrue("근거가 된 메모가 없다" in problems(with("쌀뜨물 500ml를 넣으면 전분 때문에 진해진다.")))
+        assertTrue("없는 메모" in problems(with("쌀뜨물 500ml를 넣었다.[^99]")))
+        assertTrue("주소" in problems(with("쌀뜨물 500ml를 넣었다.[^13]")))
+        assertTrue("500" in problems(with("쌀뜨물을 넣었다.[^13]$link[^13]")))
+        assertTrue("단락이 없다" in problems(with("쌀뜨물 500ml를 넣었다.[^13]", "9")))
+        assertTrue("제목이 없다" in problems(with("쌀뜨물 500ml를 넣었다.[^13]", heading = "")))
+        assertTrue("정보상자" in problems(stew(section("쌀뜨물 500ml를 넣었다.[^13]"), info = listOf(InfoRow("시간", "77분")))))
+        assertTrue("단락 제목" in problems(with("쌀뜨물 500ml를 넣었다.[^13]", heading = "1999년의 국물")))
+        assertTrue("근거로 쓴 문장이 없다" in problems())
+        assertTrue("내용이 없다" in problems(WrittenDocument("빈 문서", "")))
+        assertTrue("형식" in Script("{", Written()).also { tidy(it, id) }.prompts[1].input)
+    }
+
+    @Test fun `잘 쓴 예시 위키는 검사에 걸리지 않는다`() {
+        val memos = wiki.memoById
+        for (doc in wiki.documents) assertEquals(doc.title, emptyList<String>(), Edited(null, doc).check(memos, SEOUL))
+        for ((a, b) in revisions.values.sortedWith(compareBy({ it.docId }, { it.n })).zipWithNext().filter { it.first.docId == it.second.docId }) {
+            val doc = wiki.byId.getValue(a.docId)
+            val problems = Edited(doc.copy(content = a.content), doc.copy(content = b.content)).check(memos, SEOUL)
+            // 예시의 이 판은 횟수를 고치며 옛 출처를 뗐다. 앱은 출처를 남기게 하므로 걸리는 것이 맞다.
+            val expected = if (doc.title == "찌개") listOf("‘찌개’: [^1]에서 나온 내용이 사라졌다. 되살려라.") else emptyList()
+            assertEquals("${doc.title} r${b.n}", expected, problems)
+        }
+    }
+
+    @Test fun `날짜와 횟수는 메모에서 알 수 있으면 받아들인다`() {
+        fun check(memo: String, text: String) = Edited(null, Document(1, "글", Content(body = "## 개요\n$text"), 1, 0))
+            .let { it.check(mapOf(1L to Memo(1, SampleWiki.now, memo)), SEOUL) + missingFrom(Memo(1, SampleWiki.now, memo), listOf(it), SEOUL) }
+        assertEquals(emptyList<String>(), check("어제 뛰었다. 1,200m", "2026년 12월 23일에 1200m를 뛰었다.[^1]"))
+        assertEquals(emptyList<String>(), check("오후 3시에 만남", "15시에 만났다.[^1]"))
+        assertEquals(emptyList<String>(), check("1. 물 2컵\n2. 소금", "물 2컵과 소금을 1번 넣는다.[^1]"))
+        assertEquals(1, check("뛰었다", "2026년 12월 23일에 뛰었다.[^1]").size)
+        assertEquals(1, check("어제 뛰었다", "2026년 3월 23일에 뛰었다.[^1]").size)
+        assertEquals(1, check("세 번 뛰었다", "5번 뛰었다.[^1]").size)
+    }
+
+    @Test fun `고칠 수 없는 문서는 건드리지 않는다`() {
+        val id = memo()
+        wiki += wiki.setLocked(1, true)
+        val done = tidy(Script(Written(listOf(stew(broth)))), id)
+        assertEquals(Change(), done.change)
+        assertEquals(listOf("김치찌개"), done.report.skipped)
+        assertEquals(Change(), tidy(Script(), id, TidyMode.RAW, "김치찌개").change)
+    }
+
+    @Test fun `드립 수위와 이웃 문서 설정을 코드로도 지킨다`() {
+        val id = memo()
+        val answer = Written(listOf(stew(broth), WrittenDocument("쌀뜨물", "", sections = listOf(section("500ml를 넣었다.[^13]", heading = "개요")))))
+        for ((mode, options) in listOf(TidyMode.AUTO to TidyOptions(Tone.MILD, near = false), TidyMode.SERIOUS to TidyOptions(Tone.SPICY, near = false))) {
+            val done = tidy(Script(answer, OK), id, mode, options = options)
+            val doc = done.change.documents.single()
+            assertFalse("화려한 복귀" in doc.content.body)
+            assertTrue("원래 있던 농담은 남는다", "참치는 잘못이 없다" in doc.content.body)
+        }
+    }
+
+    @Test fun `분류는 비슷한 것을 다시 만들지 않고 돌고 도는 상위 문서를 막는다`() {
+        val id = memo("쌀뜨물 받아둠")
+        fun doc(vararg categories: String) = WrittenDocument("쌀뜨물", "", categories.toList(), parent = "쌀뜨물", sections = listOf(section("쌀뜨물을 받아 두었다.[^13]", heading = "1. 개요")))
+        val done = tidy(Script(Written(listOf(doc("김치요리", "물", "없는 분류")), listOf(NewCategory("김치요리"), NewCategory("물", "재 료"), NewCategory("안 쓴 분류"))), OK), id)
+        assertEquals(listOf("김치 요리", "물"), done.change.documents.single().content.categories)
+        assertEquals(listOf("물" to "재료"), done.change.categories.map { it.name to it.parent })
+        assertEquals("개요", done.change.documents.single().sections.single().title)
+        assertNull(done.change.documents.single().parentId)
+    }
+
+    @Test fun `사진은 AI가 언급하지 않아도 들어간다`() {
+        val id = memo(photos = listOf("a.jpg", "b.jpg"))
+        val done = tidy(Script(Written(listOf(stew(broth))), OK), id)
+        val doc = done.change.documents.single()
+        assertEquals(listOf("![사진](photo:a.jpg)", "![사진](photo:b.jpg)"), doc.sections.single { it.title == "국물" }.lines.takeLast(2))
+        assertEquals(doc.content, done.change.revisions.single().content)
+        apply(done.change)
+        val next = memo("김치찌개 국물 졸임")
+        val again = tidy(Script(Written(listOf(stew(section("쌀뜨물 500ml를 넣었더니 국물이 진해졌고 졸였다.[^13][^14]", at = "2.1")))), OK), next)
+        assertTrue("고친 단락의 사진도 남는다", "photo:a.jpg" in again.change.documents.single().content.body)
+    }
+
+    @Test fun `맞춤법만과 원문 그대로`() {
+        val id = memo("김치찌게 또 끓엿다. 돼지고기 300g")
+        val spelled = tidy(Script(Found("김치찌개", corrected = "김치찌개 또 끓였다. 돼지고기 300g")), id, TidyMode.SPELL)
+        assertTrue("- 김치찌개 또 끓였다. 돼지고기 300g[^13]" in spelled.change.documents.single().content.body)
+        assertEquals("김치찌게 또 끓엿다. 돼지고기 300g", spelled.change.memos.single().text)
+        for (wrong in listOf("김치찌개 또 끓였다. 돼지고기 400g", "아주 맛있는 김치찌개를 온 가족이 함께 끓여 먹었다. 돼지고기 300g")) {
+            val kept = tidy(Script(Found("김치찌개", corrected = wrong)), id, TidyMode.SPELL)
+            assertTrue(kept.report.asWritten && "김치찌게 또 끓엿다" in kept.change.documents.single().content.body)
+        }
+        assertFalse(tidy(Script(Found("김치찌개", corrected = "딴말")), id, TidyMode.RAW).report.asWritten)
+        assertEquals("AI 없이 넣는다", 0, tidy(Script(), id, TidyMode.RAW, "김치찌개").report.calls)
+    }
+
+    @Test fun `큰 위키에서는 먼저 찾고 보여 준 문서만 고친다`() {
+        wiki += Change(documents = (100L..140L).map { Document(it, "문서 $it", Content(body = "## 개요\n" + "다른 이야기. ".repeat(40)), 1, 0) })
+        val id = memo()
+        val unseen = WrittenDocument("문서 120", "", sections = listOf(section("쌀뜨물 500ml[^13]")))
+        val ai = Script(Found("김치찌개", listOf("찌개")), Written(listOf(stew(broth), unseen)), Written(listOf(stew(broth))), OK)
+        val done = tidy(ai, id)
+        assertEquals(listOf("find", "write", "rewrite", "review"), ai.prompts.map { it.name })
+        assertTrue("‘찌개’" in ai.prompts[1].input && "‘문서 120’" !in ai.prompts[1].input)
+        assertTrue("보여 주지 않았다" in ai.prompts[2].input)
+        assertEquals(listOf(1L), done.report.items.map { it.docId })
+    }
+
+    @Test fun `어디서 끊겨도 이어서 하면 같은 결과다`() {
+        wiki += Change(documents = (100L..140L).map { Document(it, "문서 $it", Content(body = "## 개요\n" + "다른 이야기. ".repeat(40)), 1, 0) })
+        val id = memo()
+        val answers = listOf(Found("김치찌개"), Written(listOf(stew(section("700ml[^13]")))), Written(listOf(stew(broth))), OK)
+        val whole = tidy(Script(*answers.toTypedArray()), id)
+        for (cut in answers.indices) {
+            var saved = TidyProgress()
+            val first = answers.take(cut) + IOException()
+            assertThrows(IOException::class.java) { tidy(Script(*first.toTypedArray()), id) { saved = it } }
+            // 폰이 꺼졌다 켜진 것처럼 글로 적었다가 다시 읽는다.
+            val restored = lenient.decodeFromString(TidyProgress.serializer(), lenient.encodeToString(TidyProgress.serializer(), saved))
+            val rest = tidy(Script(*answers.drop(cut).toTypedArray()), id, from = restored)
+            assertEquals("${cut}번째에서 끊김", whole.change, rest.change)
+        }
+    }
+
+    @Test fun `쉬는 사이 문서가 바뀌었으면 다시 쓴다`() {
+        val id = memo()
+        var saved = TidyProgress()
+        assertThrows(IOException::class.java) { tidy(Script(Written(listOf(stew(broth))), IOException()), id) { saved = it } }
+        val doc = wiki.byId.getValue(1)
+        wiki += Change(documents = listOf(doc.copy(rev = 4)))
+        assertTrue(stale(wiki, saved))
+        val ai = Script(Written(listOf(stew(broth))), OK)
+        assertEquals(5, tidy(ai, id, from = saved).report.items.single().n)
+    }
+
+    @Test fun `바로잡은 내용이 같은 근거를 쓰는 다른 문서로 퍼진다`() {
+        val wrong = wiki.byId.getValue(1).sections[1].lines.single()
+        apply(wiki.correct(1, 1, wrong, "묵은지 한 포기를 넣고 50분간 끓인다", now))
+        val memo = wiki.memos.first()
+        assertEquals("묵은지 한 포기를 넣고 50분간 끓인다[^${memo.id}]", wiki.byId.getValue(1).sections[1].lines.single())
+        assertFalse(memo.waiting)
+        val fixed = WrittenDocument("묵은지", "쓴 양 바로잡음", sections = listOf(section("- [[김치찌개]]: 반 포기와 한 포기를 썼다.[^1][^13]\n- [[김치전]]: 찌개를 끓이고 남은 것으로 부쳤다.[^3]", at = "2")))
+        val ai = Script(Written(listOf(fixed)), OK)
+        val done = tidy(ai, memo.id, target = "김치찌개", wrong = wrong)
+        assertTrue("‘묵은지’" in ai.prompts[0].input && "‘강릉’" !in ai.prompts[0].input)
+        assertEquals(listOf(2L), done.report.items.map { it.docId })
+        assertTrue(tidy(Script(Written()), memo.id, target = "김치찌개", wrong = wrong).change.documents.isEmpty())
+        assertEquals("다시 써도 틀리면 그만둔다", Change(), tidy(Script("{", "{"), memo.id, target = "김치찌개", wrong = wrong).change)
+    }
+
+    @Test fun `품질 시험은 자리와 결과를 스스로 채점한다`() = runBlocking {
+        assertEquals((1..40).toList(), Lab.cases.map { it.id })
+        assertTrue(Lab.cases.flatMap { it.homes }.all { Lab.wiki.find(it) != null || it == "TIME_WAIT" })
+        val good = Lab.run(Lab.cases[0], Tidier(SEOUL, Script(Written(listOf(stew(broth))), OK)::ask), Tone.NORMAL)
+        assertTrue(good.placed && !good.asWritten)
+        assertEquals("2.1. 국물\n" + broth.text, good.pages.single().text)
+        val bad = Lab.run(Lab.cases[24], Tidier(SEOUL, Script(Written(listOf(stew(broth))), Written(listOf(stew(broth))))::ask), Tone.NORMAL)
+        assertTrue(bad.asWritten && !bad.placed)
+        assertTrue("알맞은 자리 1/2" in Lab.report(listOf(good, bad.copy(better = false)), "fast"))
+    }
+
+    @Test fun `농담 빼기와 짧게 줄이기`() {
+        val change = wiki.withoutJokes(1, 5, now)!!
+        assertFalse("심사위원" in change.documents.single().content.body)
+        assertNull(wiki.withoutJokes(1, 1, now))
+
+        fun shorten(text: String) = runBlocking { Tidier(SEOUL, Script(lenient.encodeToString(Shortened.serializer(), Shortened(text)))::ask).shorten(wiki, 1, 3, now) }
+        assertEquals(listOf("첫 김치찌개에는 참치를 넣었고 별로였다.[^1]"), shorten("첫 김치찌개에는 참치를 넣었고 별로였다.[^1]").documents.single().sections[3].lines)
+        for (bad in listOf("별로였다.", "9월에 넣었다.[^1]", wiki.byId.getValue(1).sections[3].lines.single())) {
+            assertThrows(TidyFailed::class.java) { shorten(bad) }
+        }
+    }
+
+    /** AI가 아무 말이나 해도 위키는 깨지지 않고, 되돌리면 언제나 처음과 같다. */
+    @Test fun `엉뚱한 답을 무작위로 돌려줘도 안전하다`() {
+        val random = Random(11)
+        val titles = wiki.documents.map { it.title } + listOf("새것", "", "[[이상]]", "초당순두부")
+        val texts = listOf("쌀뜨물 500ml를 넣었다.[^13]", "~~농담~~", "### 끼어든 제목", "![사진](photo:x.jpg)", "[^1]", "", "\n\n- 돼지고기[^2][^13]\n", "999[^13]", "~~짝 없는", "[[|]]", "$MEMO[^13]")
+        fun <T> pick(list: List<T>) = list[random.nextInt(list.size)]
+        fun answer(): Any = when (random.nextInt(12)) {
+            0 -> "{\"documents\": 3}"
+            else -> Written(
+                List(random.nextInt(4)) {
+                    WrittenDocument(
+                        pick(titles), pick(texts), List(random.nextInt(3)) { pick(listOf("찌개", "새 분류", "")) }, pick(titles + null), List(random.nextInt(3)) { pick(titles) },
+                        List(random.nextInt(2)) { InfoRow(pick(texts), pick(texts)) },
+                        List(random.nextInt(4)) { WrittenSection(pick(listOf(null, "1", "2.", "3.1", "x")), pick(listOf(null, "1", "9")), random.nextInt(5), pick(texts + "개요"), pick(texts) + pick(texts)) },
+                    )
+                },
+                List(random.nextInt(3)) { NewCategory(pick(listOf("새 분류", "ㄱ", "찌개")), pick(listOf(null, "새 분류", "ㄱ", "요리"))) },
+            )
+        }
+        val id = memo()
+        val original = wiki
+        var accepted = 0
+        repeat(4_000) {
+            wiki = original
+            revisions.clear()
+            SampleWiki.archive.revisions.associateByTo(revisions) { it.docId to it.n }
+            val done = tidy(Script(answer(), answer(), OK, OK), id, options = TidyOptions(pick(Tone.entries), random.nextBoolean()))
+            if (!done.report.asWritten) accepted++
+            apply(done.change)
+            for (doc in wiki.byId.values) {
+                val revision = revisions[doc.id to doc.rev]!!
+                assertEquals(revision.content, doc.content)
+                assertTrue(doc.title.isNotBlank() && doc.content.categories.all { it in wiki.categories })
+                assertTrue(doc.memoIds.all { it in wiki.memoById })
+            }
+            assertEquals(original.memos.map { it.text }, wiki.memos.map { it.text })
+            assertTrue(original.documents.all { old -> wiki.byId.getValue(old.id).let { !it.gone && it.memoIds.containsAll(old.memoIds) } })
+            undo(done.report)
+            assertEquals(original.documents.map { it.title to it.content }, wiki.documents.map { it.title to it.content })
+            assertEquals(original.redirects, wiki.redirects)
+            assertEquals(original.waiting, wiki.waiting)
+        }
+        assertTrue("받아들인 답 $accepted", accepted > 20)
+    }
+}

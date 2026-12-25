@@ -1,5 +1,8 @@
 package com.supervisor515.mywiki.ui
 
+import android.Manifest
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -15,6 +18,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
@@ -25,6 +29,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
@@ -35,10 +40,12 @@ import com.supervisor515.mywiki.ConnectionState
 import com.supervisor515.mywiki.Look
 import com.supervisor515.mywiki.R
 import com.supervisor515.mywiki.Theme
+import com.supervisor515.mywiki.TidyPrefs
 import com.supervisor515.mywiki.signin.SignInStatus
+import com.supervisor515.mywiki.tidy.TidyNotice
 
 @Composable
-fun SettingsScreen(state: ConnectionState, version: String, actions: Actions, look: Look, onOpenTrial: () -> Unit) {
+fun SettingsScreen(state: ConnectionState, version: String, actions: Actions, look: Look, tidy: TidyPrefs, onOpenLab: () -> Unit) {
     val nav = ui.nav
     var choosingModel by rememberSaveable { mutableStateOf(false) }
     var signingOut by rememberSaveable { mutableStateOf(false) }
@@ -50,9 +57,11 @@ fun SettingsScreen(state: ConnectionState, version: String, actions: Actions, lo
             state.signIn is SignInStatus.Waiting || state.signIn is SignInStatus.Finishing ->
                 SigningIn(state.signIn, actions)
             state.account is AccountState.SignedIn ->
-                SignedIn(state, state.account, actions, onOpenTrial, { choosingModel = true }, { signingOut = true })
+                SignedIn(state, state.account, actions, onOpenLab, { choosingModel = true }, { signingOut = true })
             state.account is AccountState.SignedOut -> SignedOut(state, state.account, actions)
         }
+        Band()
+        TidySettings(tidy, actions.setTidy)
         Band()
         SectionCap("내 위키 보관")
         SettingRow("파일로 내보내기", sub = "모든 문서와 메모, 사진, 역사를 한 파일로 저장해요", onClick = actions.export)
@@ -85,6 +94,51 @@ fun SettingsScreen(state: ConnectionState, version: String, actions: Actions, lo
                 WikiButton("로그아웃", Modifier.weight(1f), primary = true) {
                     signingOut = false
                     actions.signOut()
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun TidySettings(tidy: TidyPrefs, onChange: (TidyPrefs) -> Unit) {
+    var choosingMode by rememberSaveable { mutableStateOf(false) }
+    var refused by rememberSaveable { mutableStateOf(false) }
+    val context = LocalContext.current
+    val ask = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        refused = !granted
+        if (granted) onChange(tidy.copy(notify = true))
+    }
+    SectionCap("AI 정리")
+    SettingRow("기본 정리 방식", sub = "글마다 따로 고를 수도 있어요", value = tidy.mode.label()) { choosingMode = true }
+    SwitchRow("이웃 문서도 고치기", "끄면 메모가 들어갈 문서 하나만 고쳐요", tidy.near) { onChange(tidy.copy(near = it)) }
+    SwitchRow(
+        "정리가 끝나면 알림", if (refused) "폰 설정에서 이 앱의 알림을 허용해 주세요" else "앱을 나가 있을 때만 알려요", tidy.notify,
+    ) { on -> if (on && TidyNotice.needsPermission(context)) ask.launch(Manifest.permission.POST_NOTIFICATIONS) else onChange(tidy.copy(notify = on)) }
+    Column(Modifier.screenPadding()) {
+        Text("드립 수위", Modifier.padding(top = 10.dp, bottom = Space.x2), style = type.row, color = colors.ink)
+        Segments(TONES.map { it.first to it.second }, tidy.tone) { onChange(tidy.copy(tone = it)) }
+        WikiText(TONES.first { it.first == tidy.tone }.third, Modifier.padding(top = Space.x3))
+        Text(
+            "다음에 정리하는 글부터 적용돼요. 진지한 글에는 넣지 않아요.",
+            Modifier.padding(top = Space.x1), style = type.support, color = colors.ink2,
+        )
+    }
+    if (choosingMode) WikiDialog("기본 정리 방식", { choosingMode = false }) {
+        Column(Modifier.selectableGroup()) {
+            MODES.forEach { (mode, name, about) ->
+                Row(
+                    Modifier.fillMaxWidth().heightIn(min = Space.touch).selectable(mode == tidy.mode, role = Role.RadioButton) {
+                        onChange(tidy.copy(mode = mode))
+                        choosingMode = false
+                    }.padding(vertical = Space.x2),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(Modifier.weight(1f)) {
+                        Text(name, style = type.item, color = colors.ink)
+                        Text(about, style = type.support, color = colors.ink2)
+                    }
+                    if (mode == tidy.mode) WikiIcon(R.drawable.ic_check, colors.accent)
                 }
             }
         }
@@ -128,7 +182,7 @@ private fun SignedIn(
     state: ConnectionState,
     account: AccountState.SignedIn,
     actions: Actions,
-    onOpenTrial: () -> Unit,
+    onOpenLab: () -> Unit,
     onChooseModel: () -> Unit,
     onSignOut: () -> Unit,
 ) {
@@ -151,7 +205,7 @@ private fun SignedIn(
                 onClick = onChooseModel,
             )
         }
-        SettingRow("연결 시험", sub = "예시 메모로 AI가 잘 되는지, 사용량이 얼마인지 확인해요", onClick = onOpenTrial)
+        SettingRow("품질 시험", sub = "지어낸 메모로 AI가 얼마나 잘 정리하는지 재요", onClick = onOpenLab)
     } else {
         SettingRow("로그인했어요", sub = account.email)
         Column(Modifier.padding(horizontal = Space.x5), verticalArrangement = Arrangement.spacedBy(Space.x3)) {
