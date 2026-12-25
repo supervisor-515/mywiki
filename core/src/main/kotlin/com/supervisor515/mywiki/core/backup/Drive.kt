@@ -126,6 +126,9 @@ class Drive(
     suspend fun trash(id: String) =
         call(url("drive/v3/files/$id", "fields" to "id"), { patch("""{"trashed":true}""".toRequestBody(JSON)) }) { }
 
+    /** 휴지통도 거치지 않고 지운다. 새 백업이 자리를 대신한 것에만 쓴다. */
+    suspend fun delete(id: String) = call(url("drive/v3/files/$id"), { delete() }) { }
+
     private fun metadata(name: String, kind: String, parent: String?, tags: Map<String, String>, type: String) = buildJsonObject {
         put("name", name)
         put("mimeType", type)

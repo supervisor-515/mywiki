@@ -75,7 +75,7 @@ fun SettingsScreen(state: ConnectionState, version: String, actions: Actions, lo
         val backup = backups?.state?.collectAsStateWithLifecycle()?.value
         SettingRow(
             "백업과 되살리기",
-            sub = if (backup?.problem != null && backup.problem.kind != DriveProblem.Kind.TEMPORARY) "백업이 멈췄어요" else "구글 드라이브에 백업하거나 파일로 내보내요",
+            sub = if (backup?.problem != null && backup.problem.kind != DriveProblem.Kind.TEMPORARY) "백업이 멈췄어요" else if (backup?.waiting == true) "아직 올리지 않은 것이 있어요" else "구글 드라이브에 저장하거나 파일로 내보내요",
             value = when {
                 backup?.account == null -> null
                 backup.checkedAt != null -> ui.dates.ago(backup.checkedAt)

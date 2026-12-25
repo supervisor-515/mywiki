@@ -95,6 +95,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onStop() {
         container.visible = false
+        container.backups.flush()
         super.onStop()
     }
 

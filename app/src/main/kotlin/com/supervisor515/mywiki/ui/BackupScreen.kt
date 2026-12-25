@@ -65,14 +65,14 @@ fun BackupScreen(backups: Backups, actions: Actions) {
     var leaving by rememberSaveable { mutableStateOf(false) }
     LaunchedEffect(state.account) {
         backups.setAsked()
-        if (state.account != null && state.list == null && state.busy == null) backups.loadList()
+        if (state.account != null && state.list == null) backups.loadList()
     }
     val idle = state.busy == null
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = Space.x6)) {
         item {
             SectionCap("구글 드라이브")
             if (state.account == null) {
-                Quiet("하루에 한 번, 바뀐 것이 있으면 내 드라이브에 백업해요. 이 앱은 자기가 만든 파일만 볼 수 있고, 드라이브의 다른 파일은 보지 못해요.")
+                Quiet("글이 바뀌면 몇 초 안에 내 드라이브에 저장해요. 이 앱은 자기가 만든 파일만 볼 수 있고, 드라이브의 다른 파일은 보지 못해요.")
                 WikiButton(
                     if (state.busy == BackupState.Busy.CONNECTING) "연결하고 있어요" else "구글 드라이브 연결",
                     Modifier.screenPadding().fillMaxWidth(), primary = true, enabled = idle, onClick = actions.connectDrive,
@@ -80,10 +80,10 @@ fun BackupScreen(backups: Backups, actions: Actions) {
             } else {
                 SettingRow("계정", sub = state.account)
                 SettingRow(
-                    "마지막 백업",
-                    sub = "하루에 한 번, 바뀐 것이 있으면 저절로 해요",
+                    "마지막 저장",
+                    sub = if (state.waiting) "아직 올리지 않은 것이 있어요. 인터넷이 이어져 있으면 곧 저장해요" else "모두 저장했어요. 글이 바뀌면 몇 초 안에 저장해요",
                     value = when (state.busy) {
-                        BackupState.Busy.BACKING_UP, BackupState.Busy.CONNECTING -> "하는 중"
+                        BackupState.Busy.BACKING_UP, BackupState.Busy.CONNECTING -> "저장하는 중"
                         else -> state.checkedAt?.let { ui.dates.ago(it) } ?: "아직 없음"
                     },
                 )

@@ -47,6 +47,7 @@ import com.supervisor515.mywiki.ui.WikiTheme
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.IOException
+import java.time.Duration
 import java.util.TimeZone
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -89,6 +90,7 @@ class BackupsTest {
     private lateinit var backups: Backups
     private var now = SampleWiki.now
     private var installs = 0
+    private var soons = 0
     private var allowed = true
     private val scheduled = ArrayList<Boolean>()
 
@@ -117,7 +119,7 @@ class BackupsTest {
         }
         backups = Backups(
             context, store, photos, { token -> Drive(OkHttpClient(), server.url, token = token) }, access, scope,
-            restored = { model.reload() }, schedule = { scheduled += it }, clock = { now },
+            restored = { model.reload() }, schedule = { scheduled += it }, soon = { soons++ }, clock = { now },
         )
     }
 
@@ -181,18 +183,18 @@ class BackupsTest {
         assertFalse(backups.state.value.canReturn)
     }
 
-    @Test fun `바뀐 것이 있을 때만 하루에 한 번 올린다`() {
+    @Test fun `바뀐 것이 있을 때만 올린다`() {
         install()
         fill()
         connect()
-        backups.runIfDue()
+        backups.sync()
         now += DAY
-        backups.runIfDue()
+        backups.sync()
         idle { backups.state.value.checkedAt == now }
         assertEquals(1, server.live("backup").size)
         runBlocking { store.change { t -> saveMemo("새 메모", emptyList(), t) } }
         now += DAY
-        backups.runIfDue()
+        backups.sync()
         idle { server.live("backup").size == 2 && backups.state.value.checkedAt == now }
         // 앱을 껐다 켜도 기억한다.
         launchApp()
@@ -202,6 +204,106 @@ class BackupsTest {
         backups.backUpNow()
         assertTrue(news() is BackupNews.BackedUp)
         assertEquals(1, server.live("backup").size)
+    }
+
+    /** 시계와 화면의 시간을 함께 보낸다. */
+    private fun pass(seconds: Long) {
+        now += seconds * 1000
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(seconds))
+        idle()
+    }
+
+    private fun memo(text: String) = runBlocking { store.change { t -> saveMemo(text, emptyList(), t) } }
+    private fun saved() = server.live("backup").maxBy { it.tags.getValue("at").toLong() }.tags.getValue("memos").toInt()
+
+    @Test fun `글을 저장하면 몇 초 안에 올린다`() {
+        install()
+        fill()
+        connect()
+        pass(60)
+        val first = saved()
+        val trashedBefore = server.items.values.count { it.trashed }
+        memo("하나")
+        idle { backups.state.value.waiting }
+        assertTrue(soons > 0)
+        pass(3)
+        assertEquals(first, saved())
+        pass(3)
+        idle { !backups.state.value.waiting }
+        assertEquals(first + 1, saved())
+        // 같은 날의 앞선 백업은 휴지통에도 쌓이지 않는다.
+        assertEquals(1, server.live("backup").size)
+        assertEquals(trashedBefore, server.items.values.count { it.trashed })
+
+        // 이어서 쓰면 모아서 올린다.
+        memo("둘")
+        idle { backups.state.value.waiting }
+        pass(6)
+        memo("셋")
+        assertEquals(first + 1, saved())
+        pass(20)
+        idle { !backups.state.value.waiting }
+        assertEquals(first + 3, saved())
+
+        // 쓰는 중인 글은 조금 늦게, 앱을 벗어나면 바로 올린다.
+        pass(60)
+        val before = server.live("backup").single().id
+        runBlocking { store.saveDraft(Draft.NEW, Draft("쓰는 중")) }
+        idle { backups.state.value.waiting }
+        pass(10)
+        assertEquals(before, server.live("backup").single().id)
+        backups.flush()
+        idle { !backups.state.value.waiting }
+        assertTrue(before != server.live("backup").single().id)
+        pass(60)
+
+        // 날이 바뀌면 어제 것은 남긴다.
+        pass(24 * 3600)
+        memo("다음 날")
+        idle { backups.state.value.waiting }
+        pass(30)
+        idle { !backups.state.value.waiting }
+        assertEquals(2, server.live("backup").size)
+    }
+
+    @Test fun `올리는 사이에 쓴 글도 빠뜨리지 않는다`() {
+        install()
+        fill()
+        connect()
+        pass(60)
+        val first = saved()
+        memo("하나")
+        idle { backups.state.value.waiting }
+        var late = false
+        server.before = { if (it.method == "PUT" && !late) { late = true; memo("올리는 사이") }; null }
+        pass(6)
+        idle { late }
+        idle()
+        assertTrue(backups.state.value.waiting)
+        pass(60)
+        idle { !backups.state.value.waiting }
+        assertEquals(first + 2, saved())
+    }
+
+    @Test fun `인터넷이 없으면 앱을 껐다 켜도 기억했다가 올린다`() {
+        install()
+        fill()
+        connect()
+        pass(60)
+        val first = saved()
+        server.before = { FakeDrive.error(503, "backendError") }
+        memo("지하철에서")
+        idle { backups.state.value.waiting }
+        pass(10)
+        idle { backups.state.value.problem != null }
+        assertTrue(backups.state.value.waiting)
+        launchApp()
+        assertTrue(backups.state.value.waiting)
+        server.before = { null }
+        backups.sync()
+        idle { !backups.state.value.waiting }
+        assertNull(backups.state.value.problem)
+        assertEquals(first + 1, saved())
     }
 
     @Test fun `되살리다가 무슨 일이 생겨도 지금 위키는 그대로다`() {
@@ -285,7 +387,7 @@ class BackupsTest {
         runBlocking { store.change { t -> saveMemo("새 메모", emptyList(), t) } }
         now += DAY
         allowed = false
-        backups.runIfDue()
+        backups.sync()
         idle { backups.state.value.problem?.kind == DriveProblem.Kind.SIGN_IN }
         launchApp()
         assertEquals(DriveProblem.Kind.SIGN_IN, backups.state.value.problem?.kind)
@@ -296,11 +398,11 @@ class BackupsTest {
         runBlocking { store.change { t -> saveMemo("또 새 메모", emptyList(), t) } }
         now += DAY
         server.before = { if (it.method == "PUT") FakeDrive.error(503, "backendError") else null }
-        backups.runIfDue()
+        backups.sync()
         idle { backups.state.value.problem?.kind == DriveProblem.Kind.TEMPORARY }
         assertEquals(2, server.live("backup").size)
         server.before = { null }
-        backups.runIfDue()
+        backups.sync()
         idle { backups.state.value.problem == null && server.live("backup").size == 3 }
     }
 
@@ -310,7 +412,7 @@ class BackupsTest {
         connect()
         backups.disconnect()
         now += 5 * DAY
-        backups.runIfDue()
+        backups.sync()
         idle()
         assertNull(backups.state.value.account)
         assertEquals(listOf(true, false), scheduled)

@@ -75,6 +75,10 @@ class FakeDrive : AutoCloseable {
                 json(add(meta, damage(body!!.toByteArray())).describe())
             }
             items[id] == null -> error(404, "notFound")
+            request.method == "DELETE" -> {
+                items.remove(id)
+                MockResponse.Builder().code(204).build()
+            }
             request.method == "PATCH" -> {
                 items.getValue(id).trashed = "\"trashed\":true" in body!!.utf8()
                 json("""{"id":"$id"}""")

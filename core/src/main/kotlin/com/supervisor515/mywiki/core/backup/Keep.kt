@@ -26,7 +26,7 @@ data class Backup(val file: DriveFile, val at: Long, val documents: Int, val mem
 }
 
 /**
- * 휴지통에 넣을 오래된 백업. 최근 7일, 4주, 12개월에서 가장 늦은 것을 하나씩 남긴다.
+ * 치울 오래된 백업. 최근 7일, 4주, 12개월에서 가장 늦은 것을 하나씩 남긴다.
  * 백업이 있는 날만 세므로 오래 쉬었다고 지워지지 않는다. [install]이 만든 것만 고른다.
  * 그래서 앱을 새로 깔고 되살리기 전에 쌓인 백업이 예전 것을 밀어내지 못한다.
  */
@@ -39,6 +39,10 @@ fun expired(backups: List<Backup>, install: String, zone: ZoneId): List<Backup> 
         newest(12) { it.year to it.monthValue }
     return own - keep.toSet()
 }
+
+/** 같은 날 만든 백업인지. 바뀔 때마다 올리므로 그날의 앞선 것은 새것이 대신한다. */
+fun Backup.sameDay(other: Backup, zone: ZoneId) =
+    Instant.ofEpochMilli(at).atZone(zone).toLocalDate() == Instant.ofEpochMilli(other.at).atZone(zone).toLocalDate()
 
 /** 마지막 백업에서 하루가 지났는지. 매일 같은 때 깨어나도 거르지 않게 조금 일찍 친다. */
 fun isDue(last: Long?, now: Long) = last == null || now - last >= ChronoUnit.HOURS.duration.multipliedBy(20).toMillis() || last > now

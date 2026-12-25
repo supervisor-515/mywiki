@@ -64,7 +64,12 @@ class AppContainer(app: Application) {
     val connection = Connection(auth, ChatGptClient(http, auth), signIn, prefs, scope)
     private val store = WikiStore(openWikiDatabase(app).dao())
     private val photos = Photos(File(app.filesDir, "photos"))
-    private val online = Online(app) { scope.launch { resume(Hold.OFFLINE, Hold.TEMPORARY) } }
+    private val online = Online(app) {
+        scope.launch {
+            resume(Hold.OFFLINE, Hold.TEMPORARY)
+            backups.flush()
+        }
+    }
     val notice = TidyNotice(app)
     val tidying: Tidying = Tidying(
         store, connection, scope,
@@ -77,7 +82,7 @@ class AppContainer(app: Application) {
     val google = GoogleAccess(app)
     val backups: Backups = Backups(
         app, store, photos, drive = { token -> Drive(http, token = token) }, google, scope,
-        restored = { model.reload() }, schedule = { BackupWorker.schedule(app, it) },
+        restored = { model.reload() }, schedule = { BackupWorker.schedule(app, it) }, soon = { BackupWorker.soon(app) },
     )
 
     val lab by lazy { LabRunner(File(app.filesDir, "lab-$PROMPT_VERSION.json"), connection, scope) { prefs.tidy.value.tone } }
@@ -87,8 +92,8 @@ class AppContainer(app: Application) {
 
     init {
         scope.launch { auth.load() }
-        // 폰이 뒤에서 도는 일을 막아 두었어도 앱을 켜면 백업한다.
-        backups.runIfDue()
+        // 폰이 뒤에서 도는 일을 막아 두었어도 앱을 켜면 남은 것을 올린다.
+        backups.sync()
         scope.launch {
             connection.state.map { connection.connected && it.account is AccountState.SignedIn }.distinctUntilChanged()
                 .collect { ready -> if (ready) resume(Hold.SIGNED_OUT, Hold.NOT_ALLOWED) }

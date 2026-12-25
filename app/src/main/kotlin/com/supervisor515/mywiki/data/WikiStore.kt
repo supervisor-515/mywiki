@@ -66,6 +66,9 @@ data class TidyJob(
     enum class State { QUEUED, DONE, FAILED }
 }
 
+/** 앱을 켠 뒤로 저장한 횟수. 백업할 것이 생겼는지 안다. */
+data class Saves(val wiki: Int = 0, val drafts: Int = 0)
+
 /** 위키를 바꾸면서 같은 순간에 함께 적을 것 */
 class Records(val jobs: List<TidyJob> = emptyList(), val dropJob: Long? = null, val rule: String? = null)
 
@@ -88,6 +91,9 @@ class WikiStore(
 
     /** 메모 번호마다의 정리 작업 */
     val jobs: StateFlow<Map<Long, TidyJob>> = jobState
+
+    private val saveState = MutableStateFlow(Saves())
+    val saves: StateFlow<Saves> = saveState
 
     suspend fun load() = locked { loaded() }
 
@@ -118,6 +124,7 @@ class WikiStore(
         dao.apply(change, finishDraft, also)
         jobState.update { jobs -> (also.dropJob?.let { jobs - it } ?: jobs) + also.jobs.associateBy { it.task.memoId } }
         current.value = wiki + change
+        saveState.update { it.copy(wiki = it.wiki + 1) }
         change
     }
 
@@ -146,6 +153,8 @@ class WikiStore(
         val next = jobState.value[memoId]?.takeIf { it.state == TidyJob.State.QUEUED }?.let(edit) ?: return@locked null
         dao.putJobs(listOf(next.toRow()))
         jobState.update { it + (memoId to next) }
+        // 기다리는 작업은 백업에 담지 않는다.
+        if (next.state != TidyJob.State.QUEUED) saveState.update { it.copy(wiki = it.wiki + 1) }
         next
     }
 
@@ -196,6 +205,7 @@ class WikiStore(
     suspend fun saveDraft(id: Long, draft: Draft?) = locked {
         if (draft == null) dao.dropDraft(id)
         else dao.putDraft(DraftRow(id, draft.text, draft.photos.toLines(), draft.title, draft.rev, draft.section, draft.mode?.name))
+        saveState.update { it.copy(drafts = it.drafts + 1) }
     }
 
     suspend fun archive(): Archive = locked {
@@ -219,7 +229,7 @@ class WikiStore(
         dao.replace(archive)
         current.value = null
         loaded()
-        Unit
+        saveState.update { it.copy(wiki = it.wiki + 1) }
     }
 
     /** 시작한 저장은 화면이 사라져도 끝까지 마친다. */
