@@ -78,11 +78,20 @@ class Drive(
     }
 
     /** 폴더를 찾고, 없으면 만든다. */
-    suspend fun folder(name: String, kind: String, parent: String? = null): String =
-        list(kind).firstOrNull()?.id ?: call(
+    suspend fun folder(name: String, kind: String, parent: String? = null, was: String? = null): String {
+        list(kind).firstOrNull()?.let { found ->
+            // 앱 이름이 바뀌기 전에 만든 폴더. 사용자가 직접 지은 이름은 건드리지 않는다.
+            if (found.name == was) call(
+                url("drive/v3/files/${found.id}", "fields" to "id"),
+                { patch(buildJsonObject { put("name", name) }.toString().toRequestBody(JSON)) },
+            ) { }
+            return found.id
+        }
+        return call(
             url("drive/v3/files", "fields" to FIELDS),
             { post(metadata(name, kind, parent, emptyMap(), "application/vnd.google-apps.folder").toString().toRequestBody(JSON)) },
         ) { it.text().toFile().id }
+    }
 
     /** 파일을 올리고, 드라이브에 저장된 것이 원래와 같은지 확인한다. 다르면 휴지통에 넣는다. */
     suspend fun upload(file: File, name: String, type: String, kind: String, parent: String, tags: Map<String, String> = emptyMap()): DriveFile {

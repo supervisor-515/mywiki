@@ -250,7 +250,7 @@ class Backups(
             val list = drive.backups()
             val same = print == prefs.getString("print", null) && list.any { it.install == install }
             if (!same) {
-                val home = drive.folder(FOLDER, "folder")
+                val home = drive.folder(FOLDER, "folder", was = OLD_FOLDER)
                 // 사진을 먼저 올린다. 백업 파일이 있으면 그 안의 사진도 모두 드라이브에 있다.
                 uploadPhotos(drive, archive, home)
                 val tags = Backup.tags(now, archive.documents.count { !it.gone }, archive.memos.size, install)
@@ -433,6 +433,7 @@ class Backups(
         const val GAP = 20_000L
         const val BULK_GAP = 5 * 60_000L
         const val FOLDER = "Autopedia 백업"
+        private const val OLD_FOLDER = "마이위키 백업"
         private const val PHOTO = "photo"
         private val NAME = DateTimeFormatter.ofPattern("yyyy-MM-dd HHmm")
     }

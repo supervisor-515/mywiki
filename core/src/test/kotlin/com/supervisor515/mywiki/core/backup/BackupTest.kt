@@ -115,6 +115,17 @@ class BackupTest {
         assertTrue(drive.folder("Autopedia 백업", "folder") != home)
     }
 
+    @Test fun `앱 이름이 바뀌기 전의 폴더는 이름만 바꿔 이어 쓴다`() = runBlocking {
+        val old = drive.folder("마이위키 백업", "folder")
+        drive.upload(file("내용"), "백업.zip", "application/zip", "backup", old)
+        assertEquals(old, drive.folder("Autopedia 백업", "folder", was = "마이위키 백업"))
+        assertEquals("Autopedia 백업", server.items.getValue(old).name)
+        assertEquals(1, drive.list("backup").size)
+        server.items.getValue(old).let { it.meta = kotlinx.serialization.json.JsonObject(it.meta + ("name" to kotlinx.serialization.json.JsonPrimitive("내 백업"))) }
+        assertEquals(old, drive.folder("Autopedia 백업", "folder", was = "마이위키 백업"))
+        assertEquals("직접 지은 이름은 그대로 둔다", "내 백업", server.items.getValue(old).name)
+    }
+
     @Test fun `토큰이 낡았으면 새것으로 한 번만 다시 한다`() = runBlocking {
         server.token = "token-2"
         assertEquals("tester@example.com", drive.email())

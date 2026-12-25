@@ -97,12 +97,12 @@ jobs:
       - name: 서명 확인
         run: |
           mkdir out
-          cp app/build/outputs/apk/release/app-release.apk "out/mywiki-0.1.$BUILD_NUMBER.apk"
+          cp app/build/outputs/apk/release/app-release.apk "out/autopedia-0.1.$BUILD_NUMBER.apk"
           signer=$(ls -d "$ANDROID_HOME"/build-tools/*/ | sort -V | tail -1)apksigner
           "$signer" verify --print-certs out/*.apk | grep -i 'SHA-256' | tee -a "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v7
         with:
-          name: mywiki-apk
+          name: autopedia-apk
           path: out/*.apk
       - if: github.ref_type == 'tag'
         run: gh release create "$GITHUB_REF_NAME" out/*.apk --generate-notes

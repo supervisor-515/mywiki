@@ -61,7 +61,7 @@ JDK 21과 Android SDK가 필요하다.
 ./gradlew :app:assembleDebug
 ```
 
-푸시하면 GitHub Actions가 테스트한 뒤 APK를 만든다(Actions → 실행 기록 → `mywiki-apk`). `v`로 시작하는 태그를 올리면 Releases에 올라간다.
+푸시하면 GitHub Actions가 테스트한 뒤 APK를 만든다(Actions → 실행 기록 → `autopedia-apk`). `v`로 시작하는 태그를 올리면 Releases에 올라간다.
 
 서명에는 저장소 Secrets 두 개를 쓴다. 키 파일은 저장소에 넣지 않는다. **키를 잃어버리면 설치된 앱을 업데이트할 수 없으므로** 다른 곳에도 보관한다.
 

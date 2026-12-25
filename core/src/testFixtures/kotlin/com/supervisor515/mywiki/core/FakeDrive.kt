@@ -19,7 +19,7 @@ import java.net.InetAddress
 
 /** 이 앱이 쓰는 만큼만 흉내 낸 구글 드라이브 */
 class FakeDrive : AutoCloseable {
-    class Item(val id: String, val meta: JsonObject, var bytes: ByteArray, var trashed: Boolean = false) {
+    class Item(val id: String, var meta: JsonObject, var bytes: ByteArray, var trashed: Boolean = false) {
         /** 올렸을 때의 검사합. 나중에 [bytes]를 바꾸면 보관하다가 망가진 것이 된다. */
         val sum = bytes.toByteString().sha256().hex()
         val name get() = meta.getValue("name").jsonPrimitive.content
@@ -80,7 +80,10 @@ class FakeDrive : AutoCloseable {
                 MockResponse.Builder().code(204).build()
             }
             request.method == "PATCH" -> {
-                items.getValue(id).trashed = "\"trashed\":true" in body!!.utf8()
+                val change = Json.parseToJsonElement(body!!.utf8()).jsonObject
+                val item = items.getValue(id)
+                change["trashed"]?.let { item.trashed = it.jsonPrimitive.content == "true" }
+                change["name"]?.let { item.meta = JsonObject(item.meta + ("name" to it)) }
                 json("""{"id":"$id"}""")
             }
             else -> MockResponse.Builder().body(Buffer().write(items.getValue(id).bytes)).build()
