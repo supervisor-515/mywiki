@@ -41,7 +41,7 @@ class SignInOnDeviceTest {
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
         FakeOpenAi().use { server ->
             fun connect(): Connection {
-                val auth = ChatGptAuth(http, EncryptedAuthStore(file), "마이위키", server.endpoints)
+                val auth = ChatGptAuth(http, EncryptedAuthStore(file), "Autopedia", server.endpoints)
                 val browser = { url: String ->
                     scope.launch(Dispatchers.IO) { http.newCall(Request.Builder().url(url).build()).execute().close() }
                     true

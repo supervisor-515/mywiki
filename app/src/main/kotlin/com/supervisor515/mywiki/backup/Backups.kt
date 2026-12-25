@@ -254,7 +254,7 @@ class Backups(
                 // 사진을 먼저 올린다. 백업 파일이 있으면 그 안의 사진도 모두 드라이브에 있다.
                 uploadPhotos(drive, archive, home)
                 val tags = Backup.tags(now, archive.documents.count { !it.gone }, archive.memos.size, install)
-                val name = "마이위키 ${NAME.format(Instant.ofEpochMilli(now).atZone(zone()))}.zip"
+                val name = "Autopedia ${NAME.format(Instant.ofEpochMilli(now).atZone(zone()))}.zip"
                 val done = Backup.of(drive.upload(file, name, "application/zip", Backup.KIND, home, tags))!!
                 val all = listOf(done) + list
                 // 폰 시계가 거꾸로 갔어도 방금 올린 것은 지우지 않는다.
@@ -432,7 +432,7 @@ class Backups(
         /** 올리고 다시 올리기까지 */
         const val GAP = 20_000L
         const val BULK_GAP = 5 * 60_000L
-        const val FOLDER = "마이위키 백업"
+        const val FOLDER = "Autopedia 백업"
         private const val PHOTO = "photo"
         private val NAME = DateTimeFormatter.ofPattern("yyyy-MM-dd HHmm")
     }

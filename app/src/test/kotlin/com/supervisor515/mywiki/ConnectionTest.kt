@@ -45,7 +45,7 @@ class ConnectionTest {
     }
 
     private fun connect(timeoutMillis: Long = 10_000): Connection {
-        val auth = ChatGptAuth(http, store, "마이위키", server.endpoints)
+        val auth = ChatGptAuth(http, store, "Autopedia", server.endpoints)
         val signIn = SignInController(
             auth, scope, { browser(it) }, { events += "alive=$it" }, { events += "return" }, "done", timeoutMillis,
         )

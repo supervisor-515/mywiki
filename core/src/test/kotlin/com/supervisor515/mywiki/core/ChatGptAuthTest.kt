@@ -31,7 +31,7 @@ class ChatGptAuthTest {
     private var clock = System.currentTimeMillis()
     private val auth = newAuth()
 
-    private fun newAuth() = ChatGptAuth(http, store, "마이위키", server.endpoints, now = { clock })
+    private fun newAuth() = ChatGptAuth(http, store, "Autopedia", server.endpoints, now = { clock })
 
     @After fun close() = server.close()
 
@@ -65,7 +65,7 @@ class ChatGptAuthTest {
 
         val sent = server.authorizations.single()
         assertEquals("dynamic_agent_client", sent["client_id"])
-        assertEquals("마이위키", sent["agent_name_hint"])
+        assertEquals("Autopedia", sent["agent_name_hint"])
         assertEquals("S256", sent["code_challenge_method"])
         assertEquals("https://api.openai.com/v1", sent["resource"])
         assertTrue(sent["redirect_uri"]!!.matches(Regex("http://127\\.0\\.0\\.1:\\d+/auth/callback")))

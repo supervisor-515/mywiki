@@ -98,8 +98,8 @@ class BackupTest {
 
     @Test fun `올리고 찾고 받는다`() = runBlocking {
         assertEquals("tester@example.com", drive.email())
-        val home = drive.folder("마이위키 백업", "folder")
-        assertEquals(home, drive.folder("마이위키 백업", "folder"))
+        val home = drive.folder("Autopedia 백업", "folder")
+        assertEquals(home, drive.folder("Autopedia 백업", "folder"))
         val file = file("내용")
         repeat(5) { drive.upload(file, "백업 $it.zip", "application/zip", "backup", home, mapOf("at" to "$it")) }
         server.pageSize = 2
@@ -112,7 +112,7 @@ class BackupTest {
         assertEquals(4, drive.list("backup").size)
         // 사용자가 폴더를 지웠으면 새로 만든다.
         server.items.getValue(home).trashed = true
-        assertTrue(drive.folder("마이위키 백업", "folder") != home)
+        assertTrue(drive.folder("Autopedia 백업", "folder") != home)
     }
 
     @Test fun `토큰이 낡았으면 새것으로 한 번만 다시 한다`() = runBlocking {
@@ -147,7 +147,7 @@ class BackupTest {
     }
 
     @Test fun `올린 것이 원래와 다르면 백업으로 치지 않는다`() = runBlocking {
-        val home = drive.folder("마이위키 백업", "folder")
+        val home = drive.folder("Autopedia 백업", "folder")
         server.damage = { it.copyOf(it.size - 1) }
         assertEquals(DriveProblem.Kind.DAMAGED, kind { drive.upload(file("내용"), "a", "application/zip", "backup", home) })
         assertEquals(emptyList<DriveFile>(), drive.list("backup"))

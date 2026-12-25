@@ -31,7 +31,7 @@ import java.util.concurrent.TimeUnit
 class ChatGptClientTest {
     private val server = FakeOpenAi()
     private val http = OkHttpClient()
-    private val auth = ChatGptAuth(http, MemoryAuthStore(), "마이위키", server.endpoints)
+    private val auth = ChatGptAuth(http, MemoryAuthStore(), "Autopedia", server.endpoints)
     private val client = ChatGptClient(http, auth, server.apiUrl)
 
     @Before fun signIn() = runBlocking {

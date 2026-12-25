@@ -133,7 +133,7 @@ private fun Application.openInBrowser(url: String): Boolean = try {
 }
 
 private const val DONE_PAGE = """<!doctype html><html lang="ko"><meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1"><title>마이위키</title>
+<meta name="viewport" content="width=device-width,initial-scale=1"><title>Autopedia</title>
 <style>:root{color-scheme:light dark}body{font:17px/1.6 system-ui,sans-serif;margin:0;padding:72px 20px}
 h1{font-size:24px;margin:0 0 8px}p{margin:0 0 28px;opacity:.7}
 a{display:block;padding:14px;border-radius:12px;background:#1b64da;color:#fff;text-align:center;

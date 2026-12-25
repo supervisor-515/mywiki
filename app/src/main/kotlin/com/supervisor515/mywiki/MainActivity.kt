@@ -113,7 +113,7 @@ class MainActivity : ComponentActivity() {
             chooseModel = connection::chooseModel,
             reloadModels = connection::loadModels,
             openUrl = ::openUrl,
-            export = { saveFile.launch("마이위키 ${LocalDate.now()}.zip") },
+            export = { saveFile.launch("Autopedia ${LocalDate.now()}.zip") },
             connectDrive = ::connectDrive,
             share = ::share,
             setLook = container.prefs::setLook,
