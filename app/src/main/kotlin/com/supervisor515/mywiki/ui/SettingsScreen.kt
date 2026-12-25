@@ -35,17 +35,20 @@ import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.supervisor515.mywiki.AccountState
 import com.supervisor515.mywiki.ConnectionState
 import com.supervisor515.mywiki.Look
 import com.supervisor515.mywiki.R
 import com.supervisor515.mywiki.Theme
+import com.supervisor515.mywiki.backup.Backups
+import com.supervisor515.mywiki.core.backup.DriveProblem
 import com.supervisor515.mywiki.TidyPrefs
 import com.supervisor515.mywiki.signin.SignInStatus
 import com.supervisor515.mywiki.tidy.TidyNotice
 
 @Composable
-fun SettingsScreen(state: ConnectionState, version: String, actions: Actions, look: Look, tidy: TidyPrefs, onOpenLab: () -> Unit) {
+fun SettingsScreen(state: ConnectionState, version: String, actions: Actions, look: Look, tidy: TidyPrefs, backups: Backups?, onOpenLab: () -> Unit) {
     val nav = ui.nav
     var choosingModel by rememberSaveable { mutableStateOf(false) }
     var signingOut by rememberSaveable { mutableStateOf(false) }
@@ -69,7 +72,16 @@ fun SettingsScreen(state: ConnectionState, version: String, actions: Actions, lo
         val file = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri -> uri?.let { model.openFile(it, resolver) { nav.open(Route.Write) } } }
         SettingRow("문서 가져오기", sub = "써 둔 마크다운 문서를 zip으로 한꺼번에 넣어요") { file.launch(arrayOf("*/*")) }
         SettingRow("위키 전체 정리", sub = "문서를 모두 새 위키 형식으로 다시 짜요") { nav.open(Route.Organize) }
-        SettingRow("파일로 내보내기", sub = "모든 문서와 메모, 사진, 역사를 한 파일로 저장해요", onClick = actions.export)
+        val backup = backups?.state?.collectAsStateWithLifecycle()?.value
+        SettingRow(
+            "백업과 되살리기",
+            sub = if (backup?.problem != null && backup.problem.kind != DriveProblem.Kind.TEMPORARY) "백업이 멈췄어요" else "구글 드라이브에 백업하거나 파일로 내보내요",
+            value = when {
+                backup?.account == null -> null
+                backup.checkedAt != null -> ui.dates.ago(backup.checkedAt)
+                else -> "연결됨"
+            },
+        ) { nav.open(Route.Backup) }
         Band()
         SectionCap("화면")
         Column(Modifier.screenPadding()) {

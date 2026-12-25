@@ -46,7 +46,7 @@ import com.supervisor515.mywiki.data.TidyJob
 import java.time.ZoneId
 
 @Composable
-fun HomeScreen(connected: Boolean) {
+fun HomeScreen(connected: Boolean, hint: @Composable () -> Unit = {}) {
     val ui = ui
     val wiki = ui.wiki
     val drafts by ui.model.drafts.collectAsStateWithLifecycle()
@@ -95,6 +95,7 @@ fun HomeScreen(connected: Boolean) {
         if (!connected) item {
             ListRow("ChatGPT 연결", sub = "연결하면 메모를 알맞은 문서에 넣고 다듬어요") { ui.nav.root(Tab.SETTINGS) }
         }
+        item { hint() }
         page.featured?.let { doc ->
             item {
                 Cap("알찬 글", action = "임의 문서") { ui.open(wiki.documents.random()) }

@@ -13,6 +13,7 @@ import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.size
@@ -24,6 +25,8 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.core.content.IntentCompat
 import androidx.core.net.toUri
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.lifecycleScope
+import com.supervisor515.mywiki.core.backup.DriveProblem
 import com.supervisor515.mywiki.core.wiki.plain
 import com.supervisor515.mywiki.tidy.TidyNotice
 import com.supervisor515.mywiki.ui.Actions
@@ -32,6 +35,7 @@ import com.supervisor515.mywiki.ui.Navigator
 import com.supervisor515.mywiki.ui.Route
 import com.supervisor515.mywiki.ui.WikiTheme
 import java.time.LocalDate
+import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
     /**
@@ -53,7 +57,29 @@ class MainActivity : ComponentActivity() {
 
     private val container get() = (application as MyWikiApp).container
     private val saveFile = registerForActivityResult(ActivityResultContracts.CreateDocument("application/zip")) { uri ->
-        if (uri != null) container.model.export { contentResolver.openOutputStream(uri) }
+        if (uri != null) container.backups.export({ contentResolver.openOutputStream(uri) }) { archive ->
+            container.model.message.value = Message("문서 ${archive.documents.count { !it.gone }}개와 메모 ${archive.memos.size}개를 파일로 저장했어요")
+        }
+    }
+
+    private val drivePermission = registerForActivityResult(ActivityResultContracts.StartIntentSenderForResult()) { result ->
+        lifecycleScope.launch { connecting { container.google.answer(result.data)?.let(container.backups::connect) } }
+    }
+
+    private fun connectDrive() {
+        lifecycleScope.launch {
+            connecting {
+                container.google.ask { container.backups.connect(it) }?.let { window ->
+                    drivePermission.launch(IntentSenderRequest.Builder(window.intentSender).build())
+                }
+            }
+        }
+    }
+
+    private suspend fun connecting(block: suspend () -> Unit) = try {
+        block()
+    } catch (e: DriveProblem) {
+        container.backups.connectFailed(e)
     }
 
     /** 다른 앱에서 글을 받아 쓰기 화면을 열어야 한다. */
@@ -86,6 +112,7 @@ class MainActivity : ComponentActivity() {
             reloadModels = connection::loadModels,
             openUrl = ::openUrl,
             export = { saveFile.launch("마이위키 ${LocalDate.now()}.zip") },
+            connectDrive = ::connectDrive,
             share = ::share,
             setLook = container.prefs::setLook,
             setTidy = container.prefs::setTidy,
@@ -117,6 +144,7 @@ class MainActivity : ComponentActivity() {
                     model = container.model,
                     look = look,
                     lab = container.lab,
+                    backups = container.backups,
                     tidy = container.prefs.tidy.collectAsStateWithLifecycle().value,
                     welcomed = container.prefs.welcomed.collectAsStateWithLifecycle().value,
                     navigator = navigator,

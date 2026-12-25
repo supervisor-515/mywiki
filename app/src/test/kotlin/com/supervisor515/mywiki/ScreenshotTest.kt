@@ -118,6 +118,19 @@ class ScreenshotTest {
 
     @Test fun welcome() = shot("welcome", route = Route.Root(Tab.HOME), welcomed = false)
 
+    @Test fun restoreFromWelcome() {
+        compose.setContent {
+            WikiTheme { MainScreen(signedOut, "0.1.1", Actions(setWelcomed = { welcomed.value = true }), model, welcomed = welcomed.value, navigator = nav) }
+        }
+        compose.waitUntil(5_000) { compose.waitForIdle(); model.wiki.value != null }
+        compose.onNodeWithText("백업에서 되살리기").performClick()
+        compose.onNodeWithText("백업").assertExists()
+        org.junit.Assert.assertEquals(Route.Backup, nav.top.route)
+    }
+
+    private val welcomed = androidx.compose.runtime.mutableStateOf(false)
+    private val nav = Navigator()
+
     @Test @Config(qualifiers = "ko-rKR-w360dp-h780dp-xhdpi", fontScale = 2f)
     fun welcomeSignInLarge() = shot("welcome_sign_in_large", route = Route.Root(Tab.HOME), welcomed = false) {
         compose.onNodeWithText("다음").performClick()

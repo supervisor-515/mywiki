@@ -57,6 +57,7 @@ import com.supervisor515.mywiki.Message
 import com.supervisor515.mywiki.R
 import com.supervisor515.mywiki.TidyPrefs
 import com.supervisor515.mywiki.WikiModel
+import com.supervisor515.mywiki.backup.Backups
 import com.supervisor515.mywiki.core.wiki.Dates
 import com.supervisor515.mywiki.tidy.LabRunner
 import java.time.ZoneId
@@ -80,6 +81,7 @@ class Actions(
     val reloadModels: () -> Unit = {},
     val openUrl: (String) -> Unit = {},
     val export: () -> Unit = {},
+    val connectDrive: () -> Unit = {},
     val share: (String) -> Unit = {},
     val setLook: (Look) -> Unit = {},
     val setTidy: (TidyPrefs) -> Unit = {},
@@ -96,6 +98,7 @@ fun MainScreen(
     tidy: TidyPrefs = TidyPrefs(),
     welcomed: Boolean = true,
     lab: LabRunner? = null,
+    backups: Backups? = null,
     navigator: Navigator = rememberSaveable(saver = Navigator.Saver) { Navigator() },
     clock: () -> Long = System::currentTimeMillis,
 ) {
@@ -110,10 +113,14 @@ fun MainScreen(
                 val fresh = !welcomed && current.byId.isEmpty() && current.memoById.isEmpty()
                 when {
                     !fresh || connection.account is AccountState.SignedIn -> {
-                        Screens(connection, version, actions, look, tidy, lab)
+                        Screens(connection, version, actions, look, tidy, lab, backups, clock)
                         SheetHost(tidy.mode)
                         TidyNews()
                         ImportDialog()
+                        if (backups != null) {
+                            RestoreDialog(backups)
+                            BackupNewsBar(backups)
+                        }
                     }
                     connection.account is AccountState.SignedOut -> Welcome(actions)
                 }
@@ -140,7 +147,7 @@ private fun TidyNews() {
 
 @Composable
 private fun Screens(
-    connection: ConnectionState, version: String, actions: Actions, look: Look, tidy: TidyPrefs, lab: LabRunner?,
+    connection: ConnectionState, version: String, actions: Actions, look: Look, tidy: TidyPrefs, lab: LabRunner?, backups: Backups?, clock: () -> Long,
 ) {
     val nav = ui.nav
     val holder = rememberSaveableStateHolder()
@@ -160,7 +167,7 @@ private fun Screens(
     Box(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing.only(if (tab == null) sides + WindowInsetsSides.Bottom else sides))) {
         Column(Modifier.fillMaxSize()) {
             Box(Modifier.weight(1f).fillMaxWidth()) {
-                holder.SaveableStateProvider(top.key) { Screen(top.route, connection, version, actions, look, tidy, lab) }
+                holder.SaveableStateProvider(top.key) { Screen(top.route, connection, version, actions, look, tidy, lab, backups, clock) }
                 if (tab == Tab.HOME || tab == Tab.CATEGORY || tab == Tab.RECENT) {
                     WriteButton(Modifier.align(Alignment.BottomEnd).padding(end = Space.x5, bottom = Space.x4))
                 }
@@ -180,7 +187,7 @@ private fun Screens(
 
 @Composable
 private fun Screen(
-    route: Route, connection: ConnectionState, version: String, actions: Actions, look: Look, tidy: TidyPrefs, lab: LabRunner?,
+    route: Route, connection: ConnectionState, version: String, actions: Actions, look: Look, tidy: TidyPrefs, lab: LabRunner?, backups: Backups?, clock: () -> Long,
 ) {
     val ui = ui
     val wiki = ui.wiki
@@ -192,11 +199,13 @@ private fun Screen(
     }
     when (route) {
         is Route.Root -> when (route.tab) {
-            Tab.HOME -> HomeScreen(connected = (connection.account as? AccountState.SignedIn)?.planEnabled ?: (connection.account is AccountState.Loading))
+            Tab.HOME -> HomeScreen(connected = (connection.account as? AccountState.SignedIn)?.planEnabled ?: (connection.account is AccountState.Loading)) {
+                if (backups != null) BackupHint(backups, clock())
+            }
             Tab.CATEGORY -> CategoriesTab()
             Tab.SEARCH -> SearchScreen()
             Tab.RECENT -> RecentScreen()
-            Tab.SETTINGS -> SettingsScreen(connection, version, actions, look, tidy, onOpenLab = { ui.nav.open(Route.Lab) })
+            Tab.SETTINGS -> SettingsScreen(connection, version, actions, look, tidy, backups, onOpenLab = { ui.nav.open(Route.Lab) })
         }
         Route.Search -> SearchScreen()
         is Route.CategoryPage -> page("분류: ${route.name}") { CategoryScreen(route.name) }
@@ -217,6 +226,7 @@ private fun Screen(
         is Route.Saved -> SavedScreen(route.memoId)
         Route.Organize -> page("위키 전체 정리") { OrganizeScreen() }
         is Route.Retire -> page("‘${route.title}’ 흔적 정리") { RetireScreen(route.title) }
+        Route.Backup -> page("백업") { backups?.let { BackupScreen(it, actions) } }
         Route.Lab -> page("품질 시험") { lab?.let { LabScreen(it, actions.share) } }
     }
 }

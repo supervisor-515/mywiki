@@ -12,6 +12,7 @@ import com.supervisor515.mywiki.core.wiki.Change
 import com.supervisor515.mywiki.core.wiki.Editor
 import com.supervisor515.mywiki.core.wiki.Memo
 import com.supervisor515.mywiki.core.wiki.Revision
+import com.supervisor515.mywiki.core.wiki.SavedDraft
 import com.supervisor515.mywiki.core.wiki.Undo
 import com.supervisor515.mywiki.core.wiki.Wiki
 import com.supervisor515.mywiki.core.wiki.undo
@@ -203,9 +204,22 @@ class WikiStore(
             documents = wiki.byId.values.sortedBy { it.id },
             revisions = wiki.byId.keys.sorted().flatMap { dao.revisions(it) }.map(RevisionRow::toRevision),
             memos = wiki.memoById.values.sortedBy(Memo::id),
-            redirects = wiki.redirects,
+            redirects = wiki.redirects.toSortedMap(),
             categories = wiki.categories.values.toList(),
+            rules = dao.allRules(),
+            drafts = dao.drafts().sortedBy { it.id }.map { row ->
+                row.toDraft().run { SavedDraft(row.id, text, photos, title, rev, section, mode) }
+            },
+            results = jobState.value.values.filter { it.state != TidyJob.State.QUEUED }.sortedBy { it.task.memoId }.map(TidyJob::toSaved),
         )
+    }
+
+    /** 위키를 통째로 [archive]로 바꾼다. 확인을 마친 것만 넘긴다. */
+    suspend fun replace(archive: Archive) = locked {
+        dao.replace(archive)
+        current.value = null
+        loaded()
+        Unit
     }
 
     /** 시작한 저장은 화면이 사라져도 끝까지 마친다. */

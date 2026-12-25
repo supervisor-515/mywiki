@@ -5,8 +5,12 @@ import android.content.ActivityNotFoundException
 import android.content.Intent
 import androidx.browser.customtabs.CustomTabsIntent
 import androidx.core.net.toUri
+import com.supervisor515.mywiki.backup.BackupWorker
+import com.supervisor515.mywiki.backup.Backups
+import com.supervisor515.mywiki.backup.GoogleAccess
 import com.supervisor515.mywiki.core.ai.ChatGptClient
 import com.supervisor515.mywiki.core.auth.ChatGptAuth
+import com.supervisor515.mywiki.core.backup.Drive
 import com.supervisor515.mywiki.core.tidy.PROMPT_VERSION
 import com.supervisor515.mywiki.core.tidy.TidyOptions
 import com.supervisor515.mywiki.data.Photos
@@ -59,6 +63,7 @@ class AppContainer(app: Application) {
     val prefs = Prefs(app)
     val connection = Connection(auth, ChatGptClient(http, auth), signIn, prefs, scope)
     private val store = WikiStore(openWikiDatabase(app).dao())
+    private val photos = Photos(File(app.filesDir, "photos"))
     private val online = Online(app) { scope.launch { resume(Hold.OFFLINE, Hold.TEMPORARY) } }
     val notice = TidyNotice(app)
     val tidying: Tidying = Tidying(
@@ -67,7 +72,13 @@ class AppContainer(app: Application) {
         online = { online.now },
         schedule = { TidyWorker.schedule(app, it) },
     )
-    val model = WikiModel(store, Photos(File(app.filesDir, "photos")), tidying, scope, defaultMode = { prefs.tidy.value.mode })
+    val model = WikiModel(store, photos, tidying, scope, defaultMode = { prefs.tidy.value.mode })
+
+    val google = GoogleAccess(app)
+    val backups: Backups = Backups(
+        app, store, photos, drive = { token -> Drive(http, token = token) }, google, scope,
+        restored = { model.reload() }, schedule = { BackupWorker.schedule(app, it) },
+    )
 
     val lab by lazy { LabRunner(File(app.filesDir, "lab-$PROMPT_VERSION.json"), connection, scope) { prefs.tidy.value.tone } }
 
@@ -76,6 +87,8 @@ class AppContainer(app: Application) {
 
     init {
         scope.launch { auth.load() }
+        // 폰이 뒤에서 도는 일을 막아 두었어도 앱을 켜면 백업한다.
+        backups.runIfDue()
         scope.launch {
             connection.state.map { connection.connected && it.account is AccountState.SignedIn }.distinctUntilChanged()
                 .collect { ready -> if (ready) resume(Hold.SIGNED_OUT, Hold.NOT_ALLOWED) }

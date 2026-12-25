@@ -2,6 +2,7 @@ package com.supervisor515.mywiki.data
 
 import android.content.Context
 import androidx.room.AutoMigration
+import androidx.room.ColumnInfo
 import androidx.room.Dao
 import androidx.room.Database
 import androidx.room.Entity
@@ -19,7 +20,9 @@ import com.supervisor515.mywiki.core.tidy.TidyMode
 import com.supervisor515.mywiki.core.tidy.TidyProgress
 import com.supervisor515.mywiki.core.tidy.TidyReport
 import com.supervisor515.mywiki.core.tidy.TidyTask
+import com.supervisor515.mywiki.core.wiki.Archive
 import com.supervisor515.mywiki.core.wiki.Category
+import com.supervisor515.mywiki.core.wiki.SavedResult
 import com.supervisor515.mywiki.core.wiki.Change
 import com.supervisor515.mywiki.core.wiki.Content
 import com.supervisor515.mywiki.core.wiki.Document
@@ -89,6 +92,8 @@ data class TidyRow(
     val progress: String,
     /** [TidyReport]를 JSON으로 적은 것 */
     val report: String?,
+    /** 웹에서 찾아보는 일 */
+    @ColumnInfo(defaultValue = "0") val research: Boolean = false,
 )
 
 /** 사용자가 배치를 고쳐 준 기록. 다음 정리 때 AI에게 알려 준다. */
@@ -146,6 +151,37 @@ abstract class WikiDao {
     @Query("DELETE FROM tidy WHERE memoId = :memoId") protected abstract suspend fun dropJob(memoId: Long)
     @Query("DELETE FROM tidy WHERE memoId IN (:memoIds)") abstract suspend fun dropJobs(memoIds: List<Long>)
     @Insert protected abstract suspend fun addRule(row: RuleRow)
+    @Query("SELECT text FROM rule ORDER BY id") abstract suspend fun allRules(): List<String>
+
+    @Query("DELETE FROM document") protected abstract suspend fun clearDocuments()
+    @Query("DELETE FROM revision") protected abstract suspend fun clearRevisions()
+    @Query("DELETE FROM memo") protected abstract suspend fun clearMemos()
+    @Query("DELETE FROM redirect") protected abstract suspend fun clearRedirects()
+    @Query("DELETE FROM category") protected abstract suspend fun clearCategories()
+    @Query("DELETE FROM draft") protected abstract suspend fun clearDrafts()
+    @Query("DELETE FROM tidy") protected abstract suspend fun clearJobs()
+    @Query("DELETE FROM rule") protected abstract suspend fun clearRules()
+
+    /** 모두 지우고 [archive]로 바꾼다. 중간에 실패하면 아무것도 바뀌지 않는다. */
+    @Transaction
+    open suspend fun replace(archive: Archive) {
+        clearDocuments()
+        clearRevisions()
+        clearMemos()
+        clearRedirects()
+        clearCategories()
+        clearDrafts()
+        clearJobs()
+        clearRules()
+        archive.revisions.chunked(200).forEach { addRevisions(it.map(Revision::toRow)) }
+        putDocuments(archive.documents.map(Document::toRow))
+        putMemos(archive.memos.map(Memo::toRow))
+        putRedirects(archive.redirects.map { RedirectRow(it.key, it.value) })
+        putCategories(archive.categories.map { CategoryRow(it.name, it.parent, it.description) })
+        archive.drafts.forEach { putDraft(DraftRow(it.id, it.text, it.photos.toLines(), it.title, it.rev, it.section, it.mode?.name)) }
+        putJobs(archive.results.map { it.toJob().toRow() })
+        archive.rules.forEach { addRule(RuleRow(0, it)) }
+    }
 
     @Transaction
     open suspend fun apply(change: Change, finishDraft: Long?, records: Records) {
@@ -164,12 +200,12 @@ abstract class WikiDao {
 }
 
 @Database(
-    version = 2,
+    version = 3,
     entities = [
         DocumentRow::class, RevisionRow::class, MemoRow::class, RedirectRow::class, CategoryRow::class, DraftRow::class,
         TidyRow::class, RuleRow::class,
     ],
-    autoMigrations = [AutoMigration(from = 1, to = 2)],
+    autoMigrations = [AutoMigration(from = 1, to = 2), AutoMigration(from = 2, to = 3)],
 )
 abstract class WikiDatabase : RoomDatabase() {
     abstract fun dao(): WikiDao
@@ -192,10 +228,16 @@ internal fun DraftRow.toDraft() =
 internal fun TidyJob.toRow() = TidyRow(
     task.memoId, state.name, task.mode.name, task.target, task.wrong, tries, problem,
     json.encodeToString(TidyProgress.serializer(), progress), report?.let { json.encodeToString(TidyReport.serializer(), it) },
+    task.research,
 )
 
+internal fun TidyJob.toSaved() = SavedResult(task, state == TidyJob.State.FAILED, report, tries, problem)
+internal fun SavedResult.toJob() =
+    TidyJob(task, if (failed) TidyJob.State.FAILED else TidyJob.State.DONE, report = report, tries = tries, problem = problem)
+
 internal fun TidyRow.toJob() = TidyJob(
-    TidyTask(memoId, TidyMode.valueOf(mode), target, wrong), TidyJob.State.valueOf(state),
+    // 메모 없이 문서를 다시 짜는 일은 문서 번호의 음수로 적혀 있다.
+    TidyTask(memoId, TidyMode.valueOf(mode), target, wrong, research, docId = if (memoId < 0) -memoId else null), TidyJob.State.valueOf(state),
     json.decodeFromString(TidyProgress.serializer(), progress), report?.let { json.decodeFromString(TidyReport.serializer(), it) },
     tries, problem,
 )

@@ -14,7 +14,10 @@ import com.supervisor515.mywiki.core.wiki.editable
 import com.supervisor515.mywiki.core.wiki.place
 import com.supervisor515.mywiki.core.wiki.rename
 import com.supervisor515.mywiki.core.wiki.saveMemo
+import com.supervisor515.mywiki.core.tidy.TidyMode
+import com.supervisor515.mywiki.core.tidy.TidyTask
 import com.supervisor515.mywiki.data.Draft
+import com.supervisor515.mywiki.data.TidyJob
 import com.supervisor515.mywiki.data.WikiDatabase
 import com.supervisor515.mywiki.data.WikiStore
 import com.supervisor515.mywiki.data.openWikiDatabase
@@ -108,6 +111,14 @@ class WikiStoreTest {
         assertEquals(setOf(-3L), reopen().drafts().keys)
         store.load()
         assertEquals(listOf("a.img", "b.img"), store.wiki.value!!.memos.single().photos)
+    }
+
+    @Test fun `앱이 꺼졌다 켜져도 무엇을 정리하던 중인지 안다`() = runBlocking {
+        val jobs = listOf(TidyTask.organize(3), TidyTask(5, TidyMode.AUTO, target = "강릉", research = true), TidyTask(6, TidyMode.AUTO, wrong = "틀린 문장"))
+            .map { TidyJob(it) }
+        store.queue(jobs)
+        reopen().load()
+        assertEquals(jobs.toSet(), store.jobs.value.values.toSet())
     }
 
     @Test fun `바꿀 것이 없으면 판을 만들지 않는다`() = runBlocking {

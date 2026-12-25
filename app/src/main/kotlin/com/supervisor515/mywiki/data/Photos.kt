@@ -12,6 +12,7 @@ import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
+import java.io.InputStream
 import java.util.UUID
 
 /** 글에 넣은 사진. 원본 그대로 앱 안에 복사해 두므로 사진첩에서 지워도 남는다. */
@@ -36,6 +37,21 @@ class Photos(private val folder: File, private val io: CoroutineDispatcher = Dis
             null
         } catch (_: SecurityException) {
             null
+        } finally {
+            partial.delete()
+        }
+    }
+
+    /** 백업에 있던 사진을 같은 이름으로 되살린다. */
+    fun save(name: String, input: InputStream) {
+        folder.mkdirs()
+        val partial = file("$name.part")
+        try {
+            FileOutputStream(partial).use { to ->
+                input.copyTo(to)
+                to.fd.sync()
+            }
+            if (!partial.renameTo(file(name))) throw IOException("rename")
         } finally {
             partial.delete()
         }

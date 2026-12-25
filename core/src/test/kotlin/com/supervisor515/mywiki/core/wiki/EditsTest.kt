@@ -214,7 +214,7 @@ class EditsTest {
         desk.write("ac/dc", "대소문자만 다름")
         desk.apply(desk.wiki.place(desk.memo("사진", listOf("p.jpg", "none.jpg")), "AC/DC", desk.now))
         val files = unzip(desk.archive()) { if (it == "p.jpg") ByteArrayInputStream(byteArrayOf(1, 2)) else null }
-        assertEquals(setOf("manifest.json", "문서/AC_DC.md", "문서/ac_dc (2).md", "내 메모.md", "사진/p.jpg"), files.keys)
+        assertEquals(setOf("manifest.json", "문서/AC_DC.md", "문서/ac_dc (2).md", "내 메모.md", "사진/p.jpg", "끝"), files.keys)
         assertEquals(
             """
             # AC/DC

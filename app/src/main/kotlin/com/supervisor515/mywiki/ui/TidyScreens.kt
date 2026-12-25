@@ -451,7 +451,13 @@ fun Welcome(actions: Actions) {
             }
         }
         Column(Modifier.padding(horizontal = Space.x5).padding(bottom = Space.x4), verticalArrangement = Arrangement.spacedBy(Space.x1)) {
-            if (page < 1) WikiButton("다음", Modifier.fillMaxWidth(), primary = true) { page++ }
+            if (page < 1) {
+                WikiButton("다음", Modifier.fillMaxWidth(), primary = true) { page++ }
+                TextAction("백업에서 되살리기", Modifier.align(Alignment.CenterHorizontally), color = colors.ink2) {
+                    nav.open(Route.Backup)
+                    actions.setWelcomed()
+                }
+            }
             else {
                 ChatGptButton({
                     // 로그인이 어떻게 되고 있는지는 설정에서 볼 수 있다.

@@ -206,15 +206,18 @@ class TidyingTest {
         assertEquals(1, ai.asked.count { it == "write" })
     }
 
-    /** 0.1.7에서 쓰던 데이터베이스를 새 버전에서 연다. */
-    @Test fun `버전 1의 데이터가 그대로 열린다`() = runBlocking {
+    /** 예전 버전에서 쓰던 데이터베이스를 새 버전에서 연다. */
+    @Test fun `버전 1의 데이터가 그대로 열린다`() = opensOld(1)
+    @Test fun `버전 2의 데이터가 그대로 열린다`() = opensOld(2)
+
+    private fun opensOld(version: Int) = runBlocking {
         sample()
         store.saveDraft(Draft.NEW, Draft("쓰던 글", listOf("a.jpg"), "제목"))
         val expected = store.archive()
         val drafts = store.drafts()
         database.close()
 
-        val schema = Json.parseToJsonElement(File("schemas/com.supervisor515.mywiki.data.WikiDatabase/1.json").readText()).jsonObject.getValue("database").jsonObject
+        val schema = Json.parseToJsonElement(File("schemas/com.supervisor515.mywiki.data.WikiDatabase/$version.json").readText()).jsonObject.getValue("database").jsonObject
         val old = context.getDatabasePath("old.db")
         SQLiteDatabase.openOrCreateDatabase(old, null).use { db ->
             db.execSQL("ATTACH '${context.getDatabasePath("tidy.db").path}' AS new")
@@ -227,7 +230,7 @@ class TidyingTest {
                 db.execSQL("INSERT INTO main.`$table` ($columns) SELECT $columns FROM new.`$table`")
             }
             schema.getValue("setupQueries").jsonArray.forEach { db.execSQL(it.jsonPrimitive.content) }
-            db.version = 1
+            db.version = version
         }
         database = openWikiDatabase(context, "old.db")
         store = WikiStore(database.dao(), { SampleWiki.now })

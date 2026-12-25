@@ -9,6 +9,7 @@ import com.supervisor515.mywiki.core.tidy.TidyMode
 import com.supervisor515.mywiki.core.tidy.TidyTask
 import com.supervisor515.mywiki.core.tidy.correct
 import com.supervisor515.mywiki.core.tidy.refsIn
+import com.supervisor515.mywiki.core.wiki.Archive
 import com.supervisor515.mywiki.core.wiki.Change
 import com.supervisor515.mywiki.core.wiki.EditRefused
 import com.supervisor515.mywiki.core.wiki.MAX_DRAFT
@@ -42,9 +43,7 @@ import com.supervisor515.mywiki.tidy.AssistantProblem
 import com.supervisor515.mywiki.tidy.Tidying
 import com.supervisor515.mywiki.ui.message
 import java.io.IOException
-import java.io.OutputStream
 import java.util.zip.ZipException
-import java.time.ZoneId
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -323,7 +322,7 @@ class WikiModel(
             return
         }
         message.value = when {
-            pending.skipped.any { it == "manifest.json" } -> Message("이 앱에서 내보낸 파일이에요. 되살리기는 아직 안 돼요")
+            pending.skipped.any { it == Archive.MANIFEST } -> Message("이 앱에서 내보낸 파일이에요. 설정의 백업에서 되살려 주세요")
             pending.files.isEmpty() -> Message("zip 안에 글로 된 문서가 없어요")
             pending.preview.added + pending.preview.replaced == 0 && pending.preview.same > 0 -> Message("모두 이미 있는 문서예요")
             else -> null.also { bundle.value = pending }
@@ -422,14 +421,13 @@ class WikiModel(
         }
     }
 
-    fun export(open: () -> OutputStream?) = attempt {
-        message.value = Message("파일을 만들고 있어요")
-        val archive = store.archive()
-        withContext(Dispatchers.IO) {
-            val output = open() ?: throw IOException("열지 못함")
-            output.use { archive.writeTo(it, ZoneId.systemDefault()) { name -> photos.file(name).takeIf { it.exists() }?.inputStream() } }
-        }
-        message.value = Message("문서 ${archive.documents.count { !it.gone }}개와 메모 ${archive.memos.size}개를 파일로 저장했어요")
+    /** 위키를 통째로 되살린 뒤, 들고 있던 초안과 알림을 버리고 새로 읽는다. */
+    suspend fun reload() {
+        val stored = store.drafts()
+        savedState.value = stored
+        draftState.value = stored
+        message.value = null
+        withContext(Dispatchers.Default) { wiki.value?.prepareSearch() }
     }
 
     private fun attempt(block: suspend () -> Unit): Job = scope.launch { guard(block) }
