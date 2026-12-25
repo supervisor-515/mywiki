@@ -7,6 +7,7 @@ import com.supervisor515.mywiki.core.wiki.Change
 import com.supervisor515.mywiki.core.wiki.EditRefused
 import com.supervisor515.mywiki.core.wiki.MAX_DRAFT
 import com.supervisor515.mywiki.core.wiki.Memo
+import com.supervisor515.mywiki.core.wiki.prepareSearch
 import com.supervisor515.mywiki.core.wiki.Undo
 import com.supervisor515.mywiki.core.wiki.Wiki
 import com.supervisor515.mywiki.core.wiki.editable
@@ -52,7 +53,10 @@ class WikiModel(
     val savedDrafts: StateFlow<Map<Long, Draft>> = savedState
 
     init {
-        scope.launch { store.load() }
+        scope.launch {
+            store.load()
+            withContext(Dispatchers.Default) { wiki.value?.prepareSearch() }
+        }
         scope.launch {
             val stored = store.drafts()
             savedState.value = stored

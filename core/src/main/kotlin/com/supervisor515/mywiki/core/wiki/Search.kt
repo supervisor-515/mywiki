@@ -42,6 +42,9 @@ data class SearchResults(
     val isEmpty get() = titles.isEmpty() && bodies.isEmpty() && memos.isEmpty()
 }
 
+/** 첫 검색이 느리지 않게, 문서마다 찾을 글을 미리 만들어 둔다. 고친 문서만 다시 만들면 된다. */
+fun Wiki.prepareSearch() = documents.forEach { it.searchText }
+
 fun Wiki.search(raw: String, limit: Int = 50): SearchResults {
     val query = raw.trim()
     if (query.isEmpty()) return SearchResults()

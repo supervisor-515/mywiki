@@ -26,7 +26,10 @@ jobs:
       - uses: actions/setup-java@v6
         with: { distribution: temurin, java-version: 21 }
       - uses: gradle/actions/setup-gradle@v6
-      - run: ./gradlew :core:test :app:verifyRoborazziDebug :app:lintDebug --continue
+      # 속도를 재는 시험이 있어 다른 작업과 겹치지 않게 먼저 돌린다.
+      - run: ./gradlew :core:test
+      - if: ${{ !cancelled() }}
+        run: ./gradlew :app:verifyRoborazziDebug :app:lintDebug --continue
       - if: failure()
         uses: actions/upload-artifact@v7
         with:

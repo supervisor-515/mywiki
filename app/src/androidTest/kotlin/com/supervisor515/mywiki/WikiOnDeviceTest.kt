@@ -4,6 +4,9 @@ import android.content.Context
 import android.content.Intent
 import android.os.Process
 import android.util.Log
+import androidx.activity.ComponentActivity
+import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
+import androidx.compose.ui.test.onAllNodesWithText
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.supervisor515.mywiki.core.wiki.Change
@@ -14,7 +17,18 @@ import com.supervisor515.mywiki.core.wiki.Memo
 import com.supervisor515.mywiki.core.wiki.Revision
 import com.supervisor515.mywiki.core.wiki.edit
 import com.supervisor515.mywiki.core.wiki.editable
+import com.supervisor515.mywiki.core.wiki.prepareSearch
 import com.supervisor515.mywiki.core.wiki.search
+import com.supervisor515.mywiki.data.Photos
+import com.supervisor515.mywiki.ui.Actions
+import com.supervisor515.mywiki.ui.MainScreen
+import com.supervisor515.mywiki.ui.Navigator
+import com.supervisor515.mywiki.ui.Route
+import com.supervisor515.mywiki.ui.WikiTheme
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import com.supervisor515.mywiki.data.Draft
 import com.supervisor515.mywiki.data.WikiStore
 import com.supervisor515.mywiki.data.openWikiDatabase
@@ -25,6 +39,7 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
+import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import java.io.File
@@ -32,6 +47,8 @@ import kotlin.random.Random
 
 @RunWith(AndroidJUnit4::class)
 class WikiOnDeviceTest {
+    @get:Rule val compose = createAndroidComposeRule<ComponentActivity>()
+
     private val instrumentation = InstrumentationRegistry.getInstrumentation()
     private val context: Context = instrumentation.targetContext
 
@@ -103,16 +120,42 @@ class WikiOnDeviceTest {
         }
         val load = time { store.load() }
         val wiki = store.wiki.filterNotNull().first()
+        val prepare = time { wiki.prepareSearch() }
         val first = time { wiki.search("ㄱㅊ") }
         val search = List(5) { time { wiki.search("노을 기차 시장 저녁") } }.sorted()[2]
-        val open = List(5) { i -> time { store.wiki.value!!.byId.getValue(4000L + i).sections.size } }.max()
+        // 누른 때부터 본문이 화면에 뜰 때까지
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+        val model = WikiModel(store, Photos(File(context.filesDir, "photos")), scope)
+        val nav = Navigator()
+        compose.setContent {
+            WikiTheme { MainScreen(ConnectionState(), TrialState(), "0", Actions(), model, navigator = nav) }
+        }
+        compose.waitUntil(20_000) { model.drafts.value != null }
+        compose.waitForIdle()
+        val opens = List(6) { i ->
+            val id = 4000L + i
+            val title = wiki.byId.getValue(id).title
+            val took = time {
+                compose.runOnUiThread { nav.open(Route.Doc(id)) }
+                compose.waitUntil(20_000) {
+                    compose.onAllNodesWithText("단락 1", substring = true).fetchSemanticsNodes().isNotEmpty() &&
+                        compose.onAllNodesWithText(title).fetchSemanticsNodes().isNotEmpty()
+                }
+            }
+            compose.runOnUiThread { nav.back() }
+            compose.waitForIdle()
+            took
+        }
+        val open = opens.drop(1).sorted()[2]
         val edit = List(5) { i ->
             time { store.change { now -> byId.getValue(1L + i).let { edit(it.id, it.rev, 0, it.editable(0) + " 고침.", now) } } }
         }.sorted()[2]
-        Log.i("mywiki", "문서 5천 개: 읽기 ${load}ms, 첫 검색 ${first}ms, 검색 ${search}ms, 문서 준비 ${open}ms, 저장 ${edit}ms")
+        Log.i("mywiki", "문서 5천 개: 읽기 ${load}ms, 검색 준비 ${prepare}ms, 첫 검색 ${first}ms, 검색 ${search}ms, 문서 열기 $opens, 저장 ${edit}ms")
+        scope.cancel()
         database.close()
+        assertTrue("첫 검색 ${first}ms", first < 200)
         assertTrue("검색 ${search}ms", search < 200)
-        assertTrue("문서 준비 ${open}ms", open < 300)
+        assertTrue("문서 열기 ${open}ms", open < 300)
         assertTrue("저장 ${edit}ms", edit < 1_000)
     }
 
