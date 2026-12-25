@@ -146,4 +146,5 @@ internal object Schema {
     val shelved = record("title" to text, "categories" to list(text), "parent" to maybe, "aliases" to list(text), "newCategories" to newCategories)
     val review = record("problems" to list(record("sentence" to text, "why" to text)))
     val shortened = record("text" to text)
+    val untangled = record("fixes" to list(record("id" to type("integer"), "action" to text, "text" to text)))
 }

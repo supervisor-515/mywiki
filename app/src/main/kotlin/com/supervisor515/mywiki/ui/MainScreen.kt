@@ -216,6 +216,7 @@ private fun Screen(
         is Route.Edit -> EditScreen(route)
         is Route.Saved -> SavedScreen(route.memoId)
         Route.Organize -> page("위키 전체 정리") { OrganizeScreen() }
+        is Route.Retire -> page("‘${route.title}’ 흔적 정리") { RetireScreen(route.title) }
         Route.Lab -> page("품질 시험") { lab?.let { LabScreen(it, actions.share) } }
     }
 }

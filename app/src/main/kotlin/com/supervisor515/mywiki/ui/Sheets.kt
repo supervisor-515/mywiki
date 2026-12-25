@@ -50,6 +50,7 @@ import com.supervisor515.mywiki.core.wiki.rename
 import com.supervisor515.mywiki.core.wiki.setCategories
 import com.supervisor515.mywiki.core.wiki.setLocked
 import com.supervisor515.mywiki.core.wiki.suggest
+import com.supervisor515.mywiki.core.wiki.traces
 import com.supervisor515.mywiki.data.Draft
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -85,6 +86,8 @@ fun SheetHost(defaultMode: TidyMode) {
                 is Sheet.Append -> AppendSheet(sheet.docId)
                 is Sheet.Categories -> CategoriesSheet(sheet.docId)
                 is Sheet.Rename -> RenameSheet(sheet.docId)
+                is Sheet.Retire -> RetireSheet(sheet.title)
+                is Sheet.Redirect -> RedirectSheet(sheet.title)
                 is Sheet.RevisionMenu -> RevisionSheet(sheet.docId, sheet.n)
                 is Sheet.Place -> PlaceSheet(sheet.memoId)
                 is Sheet.Section -> SectionSheet(sheet.docId, sheet.index)
@@ -171,7 +174,8 @@ private fun MoreSheet(docId: Long) {
     ListRow("이 문서를 가리키는 문서") { nav.open(Sheet.Backlinks(docId)) }
     SwitchRow("AI 수정 금지", "켜면 내가 쓴 것만 바뀌어요", doc.locked) { on -> ui.model.change(null) { setLocked(docId, on) } }
     ListRow("문서 지우기", sub = "역사는 남아서 되살릴 수 있어요") {
-        ui.model.change("‘${doc.title}’ 문서를 지웠어요", nav::back) { now -> delete(docId, now) }
+        if (ui.wiki.traces(doc.title).empty) ui.model.change("‘${doc.title}’ 문서를 지웠어요", nav::back) { now -> delete(docId, now) }
+        else nav.open(Sheet.Retire(doc.title))
     }
 }
 

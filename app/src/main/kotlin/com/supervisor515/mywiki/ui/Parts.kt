@@ -301,7 +301,7 @@ fun <T> Segments(options: List<Pair<T, String>>, selected: T, onSelect: (T) -> U
 }
 
 @Composable
-fun SwitchRow(title: String, sub: String, on: Boolean, onChange: (Boolean) -> Unit) {
+fun SwitchRow(title: String, sub: String?, on: Boolean, onChange: (Boolean) -> Unit) {
     Row(
         Modifier.fillMaxWidth().toggleable(on, role = Role.Switch, onValueChange = onChange)
             .heightIn(min = Space.touch).padding(horizontal = Space.x5, vertical = 6.dp),
@@ -309,7 +309,7 @@ fun SwitchRow(title: String, sub: String, on: Boolean, onChange: (Boolean) -> Un
     ) {
         Column(Modifier.weight(1f)) {
             Text(title, style = type.row, color = colors.ink)
-            Text(sub, style = type.support, color = colors.ink2)
+            if (sub != null) Text(sub, style = type.support, color = colors.ink2)
         }
         Box(
             Modifier.size(46.dp, 28.dp).background(if (on) colors.accent else colors.ink3, RoundedCornerShape(14.dp)).padding(3.dp),

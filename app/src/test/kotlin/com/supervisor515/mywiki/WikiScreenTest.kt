@@ -60,6 +60,10 @@ import com.supervisor515.mywiki.ui.Sheet
 import com.supervisor515.mywiki.ui.Tab
 import com.supervisor515.mywiki.ui.WikiTheme
 import java.io.File
+import com.supervisor515.mywiki.core.wiki.delete
+import com.supervisor515.mywiki.core.wiki.importAll
+import com.supervisor515.mywiki.core.wiki.WikiFile
+import com.supervisor515.mywiki.core.wiki.Wiki
 import java.util.zip.ZipOutputStream
 import java.util.zip.ZipEntry
 import androidx.compose.ui.test.onLast
@@ -478,6 +482,66 @@ class WikiScreenTest {
         until { wiki.find("팥죽") == null }
         click("취소")
         until { wiki.find("팥죽") != null }
+    }
+
+    private fun startIndex(route: (Wiki) -> Route) {
+        start(Route.Root(Tab.HOME), sample = false) {
+            val files = listOf(
+                "w/INDEX.md" to "# 전체 목차\n\n- [일정](plan.md)\n- 장마철에는 실내 달리기로 바꾸기로 했다.",
+                "w/plan.md" to "# 일정\n\n> 상위 문서: [전체 목차](INDEX.md)\n\n3월에 휴가를 썼고, 자세한 건 [전체 목차](INDEX.md)에 있다.\n\n여행에 대한 내용은 INDEX.md에 있다.",
+                "w/trip.md" to "# 휴가\n\n- [전체 목차](INDEX.md)\n- 처음에는 INDEX에 임시로 적어 두고 관리했다.\n- 강릉에 다녀왔다.",
+            )
+            change { now -> importAll(files.map { WikiFile(it.first, it.second) }, now).change }
+        }
+        nav.open(route(wiki))
+    }
+
+    /** 문서 지우기 → AI 추천 → 하나 고쳐 고르기 → 치우기 → 취소 */
+    @Test fun retireClearsTraces() {
+        ai.answer = { prompt ->
+            if (prompt.name == "untangle") """{"fixes":[{"id":1,"action":"rewrite","text":"3월에 휴가를 썼다."},{"id":2,"action":"remove","text":""},{"id":3,"action":"remove","text":""}]}"""
+            else Written()
+        }
+        startIndex { Route.Doc(it.find("전체 목차")!!.id) }
+        nav.open(Sheet.More(wiki.find("전체 목차")!!.id))
+        see("문서 지우기")
+        compose.onNodeWithText("문서 지우기").performScrollTo().performClick()
+        see("‘전체 목차’ 문서를 지울까요?")
+        shot("sheet_retire")
+        click("가리키는 곳도 정리하기")
+        see("확인할 문장 3개")
+        click("AI에게 추천받기")
+        see("AI가 고른 거예요")
+        shot("retire")
+        compose.onAllNodesWithText("두기").onLast().performClick()
+        compose.onNode(hasScrollToNodeAction()).performScrollToNode(hasText("장마철", substring = true))
+        compose.onNodeWithText("장마철", substring = true).performClick()
+        click("지우고 정리하기")
+        until { wiki.find("전체 목차") == null && nav.top.route == Route.Root(Tab.HOME) }
+        assertTrue(wiki.missing.isEmpty())
+        assertTrue("3월에 휴가를 썼다." in wiki.find("일정")!!.content.body && "INDEX" !in wiki.find("일정")!!.content.body)
+        assertTrue("INDEX에 임시로" in wiki.find("휴가")!!.content.body)
+        until { wiki.memos.first().text == "- 장마철에는 실내 달리기로 바꾸기로 했다." && model.jobs.value.values.none { it.state == TidyJob.State.QUEUED } }
+    }
+
+    @Test fun retireLater() {
+        startIndex { Route.Root(Tab.HOME) }
+        val before = wiki.documents.associate { it.title to it.content }
+        model.change("지움") { now -> delete(find("전체 목차")!!.id, now) }
+        until { wiki.missing.isNotEmpty() }
+        nav.open(Route.Missing)
+        nav.open(Route.NoDoc(wiki.missing.first().first))
+        click("가리키는 곳 정리하기")
+        click("가리키는 곳도 정리하기")
+        see("고르지 않은 문장은 링크만 풀고")
+        click("정리하기")
+        until { wiki.missing.isEmpty() && nav.top.route == Route.Missing }
+        assertTrue(ai.asked.isEmpty())
+        click("취소")
+        until { wiki.missing.isNotEmpty() && wiki.find("일정")!!.content == before["일정"] }
+        nav.open(Sheet.Redirect(wiki.missing.first().first))
+        click("휴가")
+        until { wiki.missing.isEmpty() && nav.top.route is Route.Doc }
     }
 
     @Test fun renameRefusedInsideSheet() {

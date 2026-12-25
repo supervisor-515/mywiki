@@ -25,6 +25,10 @@ private val DIGIT_NOTE = Regex("""\[\^(\d+)\]""")
 /** 읽어 온 파일 앞에 이름을 적어 둔다. 다른 문서가 파일 이름으로 이 문서를 가리킬 수 있다. */
 fun withFileName(name: String, text: String) = "<!-- 파일: $name -->\n$text"
 
+/** 올린 파일의, 폴더와 확장자를 뺀 이름 */
+internal fun fileNameOf(text: String): String? =
+    FILE.matchAt(text, 0)?.groupValues?.get(1)?.substringAfterLast('/')?.replace(DOCUMENT, "")?.ifEmpty { null }
+
 /** 메모가 아니라 완성된 문서로 보이는지. 마크다운 파일로 연 글은 짧아도 문서다. */
 fun isDocument(text: String): Boolean {
     if (FILE.matchesAt(text, 0)) return true

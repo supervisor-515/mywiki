@@ -41,6 +41,9 @@ sealed interface Route {
 
     /** 위키 전체를 새 형식으로 정리하기 */
     @Serializable data object Organize : Route
+
+    /** 문서를 지우면서 가리키던 곳 치우기. 이미 지운 제목도 된다. */
+    @Serializable data class Retire(val title: String) : Route
 }
 
 /** 아래에서 올라오는 화면 */
@@ -57,6 +60,9 @@ sealed interface Sheet {
     @Serializable data class Append(val docId: Long) : Sheet
     @Serializable data class Categories(val docId: Long) : Sheet
     @Serializable data class Rename(val docId: Long) : Sheet
+    /** 지울 때 가리키던 곳을 어떻게 할지 */
+    @Serializable data class Retire(val title: String) : Sheet
+    @Serializable data class Redirect(val title: String) : Sheet
     @Serializable data class RevisionMenu(val docId: Long, val n: Int) : Sheet
     @Serializable data class Place(val memoId: Long) : Sheet
     @Serializable data class Section(val docId: Long, val index: Int) : Sheet

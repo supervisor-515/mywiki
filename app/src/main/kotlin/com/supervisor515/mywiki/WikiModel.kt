@@ -15,6 +15,9 @@ import com.supervisor515.mywiki.core.wiki.MAX_DRAFT
 import com.supervisor515.mywiki.core.wiki.MAX_TEXT
 import com.supervisor515.mywiki.core.wiki.withFileName
 import com.supervisor515.mywiki.core.wiki.Bundle
+import com.supervisor515.mywiki.core.wiki.Fix
+import com.supervisor515.mywiki.core.wiki.Trace
+import com.supervisor515.mywiki.core.wiki.retire
 import com.supervisor515.mywiki.core.wiki.WikiFile
 import com.supervisor515.mywiki.core.wiki.decodeText
 import com.supervisor515.mywiki.core.wiki.importAll
@@ -218,6 +221,34 @@ class WikiModel(
             }
         }
         onDone()
+    }
+
+    /** 지울 문서를 말하는 문장을 AI에게 물어본다. 추천만 받고 바꾸지는 않는다. */
+    fun askFixes(title: String, onDone: (Map<Trace, Fix?>?) -> Unit) = scope.launch {
+        var fixes: Map<Trace, Fix?>? = null
+        guard {
+            try {
+                fixes = tidying.untangle(title)
+            } catch (_: TidyFailed) {
+                message.value = Message("추천을 읽지 못했어요. 다시 해 주세요")
+            } catch (e: AssistantProblem) {
+                message.value = Message(e.problem.message())
+            }
+        }
+        onDone(fixes)
+    }
+
+    /**
+     * 문서를 지우고 그 문서를 가리키던 곳을 치운다.
+     * @param keep 지울 문서에만 있어서 다른 문서로 옮길 줄. 새 메모로 남겨 정리하게 한다.
+     */
+    fun retire(title: String, fixes: Map<Trace, Fix>, keep: List<String>, onDone: () -> Unit) = attempt {
+        val change = store.change { now -> retire(title, fixes, now) }
+        val memo = if (keep.isEmpty()) null else store.change { now -> saveMemo(keep.joinToString("\n") { "- $it" }, emptyList(), now) }?.memos?.single()
+        onDone()
+        if (memo != null && tidying.connected) tidy(listOf(memo.id))
+        val rest = if (memo == null) "" else if (tidying.connected) ". 고른 내용은 옮기고 있어요" else ". 고른 내용은 메모로 남겼어요"
+        message.value = Message("‘$title’의 흔적을 정리했어요$rest", change?.undo)
     }
 
     /** 틀린 문장을 바로잡고, 같은 메모로 쓴 다른 문서도 살펴보게 한다. */

@@ -12,7 +12,11 @@ import com.supervisor515.mywiki.core.tidy.TidyMode
 import com.supervisor515.mywiki.core.tidy.TidyOptions
 import com.supervisor515.mywiki.core.tidy.TidyStep
 import com.supervisor515.mywiki.core.tidy.TidyTask
+import com.supervisor515.mywiki.core.tidy.untangle
 import com.supervisor515.mywiki.core.wiki.Change
+import com.supervisor515.mywiki.core.wiki.Fix
+import com.supervisor515.mywiki.core.wiki.Trace
+import com.supervisor515.mywiki.core.wiki.traces
 import com.supervisor515.mywiki.data.TidyJob
 import com.supervisor515.mywiki.data.WikiStore
 import java.time.ZoneId
@@ -202,6 +206,13 @@ class Tidying(
             Tidier(zone) { assistant.ask(model, it) }.shorten(wiki, docId, section, clock())
         }
         return store.applyLater(change)
+    }
+
+    /** 지울 문서를 말하는 문장마다 어떻게 할지 추천받는다. 아무것도 바꾸지 않는다. */
+    suspend fun untangle(title: String): Map<Trace, Fix?> {
+        val model = assistant.model()
+        val wiki = store.wiki.value!!
+        return withContext(Dispatchers.Default) { untangle(wiki, wiki.traces(title)) { assistant.ask(model, it) } }
     }
 
     /** 새 메모를 정리할 일. AI 없이 바로 넣을 수 있으면 null */

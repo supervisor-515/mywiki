@@ -352,6 +352,7 @@ fun NoDocScreen(title: String) {
                 if (mentions.isNotEmpty()) PageHeading("이 제목을 언급한 문서")
             }
             items(mentions, key = { it.id }) { ListRow(it.title, kind = RowKind.LINK) { ui.open(it) } }
+            if (mentions.isNotEmpty()) item { ListRow("가리키는 곳 정리하기", sub = "빈 링크를 풀거나 다른 문서로 돌려요") { ui.nav.open(Sheet.Retire(title)) } }
             wiki.findAny(title)?.let { old -> item { ListRow("지난 역사 보기") { ui.nav.open(Route.History(old.id)) } } }
         }
         Foot {

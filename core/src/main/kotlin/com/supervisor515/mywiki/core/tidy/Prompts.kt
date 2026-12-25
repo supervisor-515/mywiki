@@ -4,10 +4,12 @@ import com.supervisor515.mywiki.core.wiki.Document
 import com.supervisor515.mywiki.core.wiki.Memo
 import com.supervisor515.mywiki.core.wiki.Imported
 import com.supervisor515.mywiki.core.wiki.LineKind
+import com.supervisor515.mywiki.core.wiki.Trace
 import com.supervisor515.mywiki.core.wiki.Wiki
 import com.supervisor515.mywiki.core.wiki.kinds
 import com.supervisor515.mywiki.core.wiki.parseSections
 import com.supervisor515.mywiki.core.wiki.plain
+import com.supervisor515.mywiki.core.wiki.sentences
 import kotlinx.serialization.json.JsonObject
 import java.time.Instant
 import java.time.LocalDate
@@ -304,6 +306,30 @@ internal object Prompts {
         """.trimIndent(),
         "# ‘${doc.title}’ 문서의 단락\n$text\n\n# 근거가 된 메모\n" + sources.joinToString("\n\n") { it.show(zone) },
         Schema.shortened,
+    )
+
+    /** 지울 문서를 말하는 문장만 묻는다. */
+    fun untangle(wiki: Wiki, names: Set<String>, batch: List<Trace>) = Prompt(
+        "untangle",
+        """
+        개인 위키에서 문서 하나를 지운다. 그 문서를 말하는 문장을 어떻게 할지 문장마다 하나씩 고른다.
+        - remove: 그 문서를 보라거나 거기에 있다고 안내할 뿐인 문장. 문서가 없어지면 쓸모가 없거나 틀린 말이 된다. (예: "일정에 대한 내용은 INDEX에 있다.")
+        - rewrite: 안내와 다른 사실이 섞인 문장. 안내하는 부분만 빼고 나머지는 글자 그대로 둔다. 새 말을 더하지 않는다. (예: "3월에 휴가를 썼고, 자세한 건 INDEX에 있다." → "3월에 휴가를 썼다.")
+        - keep: 지난 일이나 그 문서 자체에 대한 사실이라 문서가 없어져도 맞는 문장. (예: "처음에는 INDEX에 임시로 적어 두고 관리했다.")
+        숫자, 날짜, 이름, 주소, 다른 [[링크]]가 있는 문장은 remove로 하지 않고 그것들을 모두 남겨 rewrite한다. 표의 줄은 칸 수를 그대로 두고, 그 문서를 소개하는 줄이면 remove한다.
+        text에는 rewrite일 때 고친 문장만 쓰고 나머지는 비운다. 지울 문서의 링크는 남기지 않는다. 모든 문장에 답한다.
+        $DATA_RULE
+        """.trimIndent(),
+        "# 지울 문서의 이름\n${names.joinToString()}\n\n# 문장\n" + batch.mapIndexed { i, trace ->
+            val doc = wiki.byId.getValue(trace.docId)
+            val section = doc.sections[trace.section]
+            val line = sentences(section.lines[trace.line])
+            val before = line.getOrNull(trace.at - 1) ?: section.lines.take(trace.line).lastOrNull(String::isNotBlank)
+            val after = line.getOrNull(trace.at + 1) ?: section.lines.drop(trace.line + 1).firstOrNull(String::isNotBlank)
+            "<${i + 1}> ‘${doc.title}’ 문서의 ‘${section.title}’ 단락\n" + (before?.let { "앞: ${plain(it).trim().take(150)}\n" }.orEmpty()) +
+                "문장: ${trace.core}" + (after?.let { "\n뒤: ${plain(it).trim().take(150)}" }.orEmpty())
+        }.joinToString("\n\n"),
+        Schema.untangled,
     )
 
     /** 새로 쓰거나 고친 줄. 표는 어느 칸인지 알 수 있게 머리줄도 함께 보여 준다. */

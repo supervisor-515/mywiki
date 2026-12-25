@@ -22,6 +22,8 @@ data class Undo(
     val redirects: Map<String, Long?> = emptyMap(),
     /** 메모와, 되돌릴 대기 상태 */
     val waiting: Map<Long, Boolean> = emptyMap(),
+    /** 문서와, 되돌릴 상위 문서 */
+    val parents: Map<Long, Long?> = emptyMap(),
 )
 
 class EditRefused(val reason: Reason) : Exception(reason.name) {
@@ -100,7 +102,7 @@ internal fun Wiki.connect(doc: Document, parent: String?, aliases: List<String>)
 }
 
 /** [id] 문서가 [doc]이거나 그 위에 있는지 */
-private fun Wiki.isAbove(id: Long, doc: Document): Boolean {
+internal fun Wiki.isAbove(id: Long, doc: Document): Boolean {
     val seen = HashSet<Long>()
     var current: Document? = doc
     while (current != null && seen.add(current.id)) {
@@ -120,6 +122,7 @@ internal operator fun Change.plus(next: Change) = Change(
         revisions = undo?.revisions.orEmpty() + next.undo?.revisions.orEmpty(),
         redirects = undo?.redirects.orEmpty() + next.undo?.redirects.orEmpty(),
         waiting = undo?.waiting.orEmpty() + next.undo?.waiting.orEmpty(),
+        parents = undo?.parents.orEmpty() + next.undo?.parents.orEmpty(),
     ),
 )
 
@@ -276,7 +279,9 @@ fun Wiki.undo(undo: Undo, before: Map<Long, Revision>, now: Long): Change {
     }
     val parts = undo.revisions.keys.map { revert(it, before[it], now) }
     return Change(
-        documents = parts.flatMap { it.documents }.map { it.copy(title = undo.titles[it.id] ?: it.title) },
+        documents = (undo.parents.keys.associateWith(byId::getValue) + parts.flatMap { it.documents }.associateBy { it.id }).values.map {
+            it.copy(title = undo.titles[it.id] ?: it.title, parentId = if (it.id in undo.parents) undo.parents[it.id] else it.parentId)
+        },
         revisions = parts.flatMap { it.revisions },
         memos = undo.waiting.map { (id, waiting) -> memoById.getValue(id).copy(waiting = waiting) },
         redirects = undo.redirects,
@@ -285,6 +290,7 @@ fun Wiki.undo(undo: Undo, before: Map<Long, Revision>, now: Long): Change {
             titles = undo.titles.mapValues { byId.getValue(it.key).title },
             redirects = undo.redirects.mapValues { redirects[it.key] },
             waiting = undo.waiting.mapValues { memoById.getValue(it.key).waiting },
+            parents = undo.parents.mapValues { byId.getValue(it.key).parentId },
         ),
     )
 }
