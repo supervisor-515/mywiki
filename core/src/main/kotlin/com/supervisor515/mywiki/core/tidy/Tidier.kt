@@ -429,8 +429,9 @@ class Tidier(private val zone: ZoneId, private val looker: Looker? = null, priva
             if (task.organize) return progress.copy(step = TidyStep.WRITE, documents = listOfNotNull(organized?.title))
             if (task.research) {
                 val target = task.target!!
-                val found = answer(Prompts.research(wiki, wiki.find(target), target, memo.text, today))
-                val research = researchFrom(found, memo.id)
+                val doc = wiki.find(target)
+                val found = answer(Prompts.research(wiki, doc, target, memo.text, today))
+                val research = researchFrom(found, memo.id).let { if (memo.text.trim() == fillGaps(target)) it.first(Prompts.factLimit(doc)) else it }
                 if (research.sources.isEmpty()) throw TidyFailed("no_sources")
                 return progress.copy(step = TidyStep.WRITE, documents = fit(listOf(target)), home = target, research = research)
             }
@@ -526,6 +527,17 @@ class Tidier(private val zone: ZoneId, private val looker: Looker? = null, priva
 }
 
 private val MD_LINK = Regex("""\(?\[[^\[\]]*\]\((https?://[^\s()]+(?:\([^\s()]*\))?[^\s()]*)\)\)?""")
+
+private val ITEM = Regex("""^(?:[-*•]|\d+[.)]) .*""")
+
+/** 앞의 사실 [count]개만 남긴다. 넘치는 것을 AI에게 다시 묻지 않고 잘라 낸다. */
+internal fun Research.first(count: Int): Research {
+    val lines = text.lines()
+    val end = lines.indices.filter { ITEM.matches(lines[it]) }.getOrNull(count) ?: return this
+    val kept = lines.take(end).joinToString("\n").trim()
+    val used = sources.filter { "[^${it.name}]" in kept }
+    return if (used.isEmpty()) this else Research(kept, used)
+}
 
 /** 검색 결과의 주소마다 이름을 붙이고, 글 속의 주소를 그 이름의 각주로 바꾼다. */
 internal fun researchFrom(answer: Answer, memoId: Long): Research {

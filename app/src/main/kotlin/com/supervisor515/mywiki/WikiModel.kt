@@ -4,6 +4,7 @@ import android.content.ContentResolver
 import android.database.SQLException
 import android.net.Uri
 import android.provider.OpenableColumns
+import com.supervisor515.mywiki.core.tidy.fillGaps
 import com.supervisor515.mywiki.core.tidy.TidyFailed
 import com.supervisor515.mywiki.core.tidy.TidyMode
 import com.supervisor515.mywiki.core.tidy.TidyTask
@@ -182,7 +183,7 @@ class WikiModel(
 
     /** 사용자가 시킨 것을 웹에서 찾아 [title] 문서를 채운다. 시킨 말은 메모로 남는다. */
     fun research(title: String, question: String, onQueued: (memoId: Long) -> Unit) = attempt {
-        val text = question.trim().ifEmpty { "‘$title’ 문서에 빠져 있는 내용을 조사하기" }
+        val text = question.trim().ifEmpty { fillGaps(title) }
         val change = store.change(records = { change ->
             Records(listOf(TidyJob(TidyTask(change.memos.single().id, TidyMode.AUTO, title, research = true))))
         }) { now -> saveMemo(text, emptyList(), now).let { saved -> saved.copy(memos = saved.memos.map { it.copy(waiting = false) }) } } ?: return@attempt

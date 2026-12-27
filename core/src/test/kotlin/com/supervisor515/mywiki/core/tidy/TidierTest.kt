@@ -547,6 +547,34 @@ class TidierTest {
         assertEquals(1, later.change.documents.single().notes.size)
     }
 
+    @Test fun `웹에서는 시킨 것만, 비워 두면 몇 가지만 찾아 넣는다`() {
+        val facts = (1..9).map { "- 사실 ${it}00이다." }
+        val text = facts.joinToString("\n")
+        val links = facts.mapIndexed { i, fact -> WebLink(text.indexOf(fact) + fact.length, "글 $i", "https://a.com/$i") }
+        fun run(target: String, question: String): Pair<Script, Long> {
+            val change = wiki.saveMemo(question, emptyList(), now).let { c -> c.copy(memos = c.memos.map { it.copy(waiting = false) }) }
+            wiki += change
+            val id = change.memos.single().id
+            val page = WrittenDocument(target, "조사", sections = listOf(section("사실 100이다.[^웹$id-1]", heading = "알아본 것")))
+            val ai = Script(Answer(text, null, links), Written(listOf(page)), OK)
+            val done = runBlocking { Tidier(SEOUL, ask = ai::ask).run(wiki, TidyTask(id, TidyMode.AUTO, target, research = true), TidyOptions(), now) }
+            assertEquals(emptyList<String>(), done.report.problems)
+            assertEquals("쓴 출처만 남는다", 1, done.change.documents.single().notes.size)
+            return ai to id
+        }
+        val (blank, id) = run("김치찌개", fillGaps("김치찌개"))
+        assertTrue("많아야 5개" in blank.prompts[0].instructions)
+        assertTrue("사실 500이다.[^웹$id-5]" in blank.prompts[1].input && "사실 600" !in blank.prompts[1].input)
+        assertTrue("필요한 것만 골라 쓴다" in blank.prompts[1].instructions)
+        assertTrue(listOf("하나도 빠뜨리지", "# 깊이", "# 본보기").none { it in blank.prompts[1].instructions })
+        // 적어서 시킨 것은 자르지 않지만 그것만 찾게 한다.
+        val (asked, _) = run("김치찌개", "쌀뜨물의 쓰임")
+        assertTrue("적힌 것만 찾는다" in asked.prompts[0].instructions && "많아야" !in asked.prompts[0].instructions)
+        assertTrue("사실 900" in asked.prompts[1].input)
+        // 없던 문서는 조금 더 넣는다.
+        assertTrue("사실 900" in run("전분", fillGaps("전분")).first.prompts[1].input)
+    }
+
     @Test fun `계산한 값은 식이 맞을 때만 쓸 수 있다`() {
         for ((formula, value) in listOf("1+2*3" to "7", "(1+2)*3" to "9", "7.5 ÷ 2" to "3.75", "10-2-3" to "5", "100/3" to "33.33333333333333")) {
             assertEquals(formula, 0, value.toBigDecimal().compareTo(calculate(formula)))

@@ -285,7 +285,7 @@ class WikiScreenTest {
         see("개요")
         nav.open(Sheet.More(wiki.find("운동화")!!.id))
         click("조사해서 채우기")
-        see("비워 두면 빠진 내용을 알아서 찾아요")
+        see("비우면 아쉬운 몇 가지만 찾아요")
         shot("sheet_research")
         click("조사하기")
         see("조사한 내용으로 ‘운동화’ 문서를 채웠어요")

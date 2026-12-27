@@ -136,7 +136,7 @@ private fun ResearchSheet(title: String) {
     val field = rememberTextFieldState()
     SheetTitle("‘$title’ 조사해서 채우기")
     WikiField(
-        field, "조사할 것", "비워 두면 빠진 내용을 알아서 찾아요",
+        field, "조사할 것", "적으면 그것만, 비우면 아쉬운 몇 가지만 찾아요",
         Modifier.screenPadding(), lines = TextFieldLineLimits.MultiLine(2, 5), autoFocus = true,
     )
     Quiet("웹에서 찾은 내용에는 출처와 확인한 날을 적어요. 지금 문서 내용을 OpenAI로 보내요.")
