@@ -75,10 +75,10 @@ import com.supervisor515.mywiki.data.TidyJob
 import com.supervisor515.mywiki.tidy.Hold
 import com.supervisor515.mywiki.tidy.TidyStatus
 
-internal val STEPS = listOf("알맞은 문서를 찾는 중", "커밋 글로 모자란 코드를 더 보는 중", "문서를 쓰는 중", "메모와 다른 내용이 없는지 확인하는 중")
+internal val STEPS = listOf("알맞은 문서를 찾는 중", "커밋 글로 모자란 코드를 더 보는 중", "필요한 단락만 읽고 고치는 중", "메모와 다른 내용이 없는지 확인하는 중")
 
 val MODES = listOf(
-    Triple(TidyMode.AUTO, "알아서", "글과 표로 엮어서 문서를 고쳐요"),
+    Triple(TidyMode.AUTO, "알아서", "글과 표로 엮어서 알맞은 단락에 넣어요"),
     Triple(TidyMode.SERIOUS, "진지하게", "농담을 켜 두었어도 넣지 않아요"),
     Triple(TidyMode.SPELL, "맞춤법만", "문장은 그대로 두고 맞춤법만 고쳐요"),
     Triple(TidyMode.RAW, "원문 그대로", "알맞은 문서에 넣기만 해요"),
@@ -99,6 +99,7 @@ fun TidyJob.headline(wiki: Wiki): String {
     val first = report?.items?.firstOrNull()
     val title = first?.let { wiki.byId[it.docId]?.title }
     return when {
+        task.request && report?.undone != true -> if (first == null) "‘${task.target}’ 문서를 고치지 않았어요" else "‘$title’ 문서를 말한 대로 고쳤어요"
         report == null -> "메모를 정리하지 못했어요"
         first == null && task.research -> "조사했지만 문서는 고치지 않았어요"
         task.research && !report.undone -> if (first?.fresh == true) "조사해서 ‘$title’ 문서를 만들었어요" else "조사한 내용으로 ‘$title’ 문서를 채웠어요"
@@ -191,21 +192,24 @@ fun SavedScreen(memoId: Long) {
                     Lead(if (memo.waiting) "아직 문서에 넣지 않았어요." else "문서에 넣었어요.")
                 }
                 TidyJob.State.QUEUED -> if (status.memoId == memoId) {
-                    Title(if (job.task.research) "‘${job.task.target}’ 문서를 조사하고 있어요" else "메모를 정리하고 있어요")
+                    Title(if (job.task.research) "‘${job.task.target}’ 문서를 조사하고 있어요" else if (job.task.request) "‘${job.task.target}’ 문서를 고치고 있어요" else "메모를 정리하고 있어요")
                     Steps(status.step.ordinal, job.task.research, commitRepo(memo.text) != null)
                 } else {
-                    Title("메모를 저장했어요")
+                    Title(if (job.task.request) "고칠 차례를 기다려요" else "메모를 저장했어요")
                     Lead(status.hold.reason())
                 }
                 TidyJob.State.FAILED -> {
-                    Title(if (job.task.research) "조사하지 못했어요" else "메모를 정리하지 못했어요")
-                    Lead(if (job.problem == "no_sources") "출처가 있는 내용을 찾지 못했어요. 문서는 그대로예요. 조사할 것을 더 자세히 적어 보세요." else if (job.task.research) "문서는 그대로예요. 다시 해도 안 되면 아래 코드를 알려 주세요." else "메모는 쓴 그대로 있어요. 다시 해도 안 되면 아래 코드를 알려 주세요.")
+                    Title(if (job.task.research) "조사하지 못했어요" else if (job.task.request) "‘${job.task.target}’ 문서를 고치지 못했어요" else "메모를 정리하지 못했어요")
+                    Lead(if (job.problem == "no_section") "고르신 단락을 찾지 못했어요. 문서는 그대로예요." else if (job.problem == "no_sources") "출처가 있는 내용을 찾지 못했어요. 문서는 그대로예요. 조사할 것을 더 자세히 적어 보세요." else if (job.task.research || job.task.request) "문서는 그대로예요. 다시 해도 안 되면 아래 코드를 알려 주세요." else "메모는 쓴 그대로 있어요. 다시 해도 안 되면 아래 코드를 알려 주세요.")
                     job.problem?.let { Text(it, Modifier.screenPadding(), style = type.meta, color = colors.ink3) }
                 }
                 TidyJob.State.DONE -> {
                     Title(job.headline(ui.wiki))
                     if (commitRepo(memo.text) != null && job.report?.problems.orEmpty().isNotEmpty()) {
                         Lead(if (job.report?.items.isNullOrEmpty()) "확인되지 않는 내용이 섞여서 문서는 그대로 두었어요." else "확인되지 않는 단락은 빼고 넣었어요.")
+                    }
+                    if (job.task.request && job.report?.problems.orEmpty().isNotEmpty()) {
+                        Lead(if (job.report?.items.isNullOrEmpty()) "말한 것과 다르게 고쳐질 수 있어서 문서는 그대로 두었어요. 조금 더 자세히 말해 보세요." else "말한 것과 다른 곳은 빼고 고쳤어요.")
                     }
                     if (job.report?.asWritten == true && !job.report.undone) Lead("다듬은 글이 메모와 달라질 수 있어서, 쓴 그대로 넣었어요.")
                     if (job.task.research && job.report?.problems.orEmpty().isNotEmpty()) Lead("출처로 확인되지 않는 내용이 섞여서 반영하지 않았어요.")
@@ -266,6 +270,7 @@ private fun Outcome(memo: Memo, job: TidyJob) {
     if (report.redirects.isNotEmpty() && !report.undone && target != null) {
         Note(report.redirects.joinToString(", ") { "‘$it’" } + " 제목으로 찾아도 넘어오게 했어요")
     }
+    if (report.read > 0) Note("단락 ${report.read}개를 읽고 토큰 ${"%,d".format(report.tokens)}개를 썼어요")
     if (report.skipped.isNotEmpty()) Note(report.skipped.joinToString(", ") + " 문서는 AI 수정 금지라서 고치지 않았어요")
     if (target != null && !target.gone && target.content.categories.isEmpty()) {
         ListRow("분류를 정하지 못했어요", sub = "분류 대기에 두었어요", trailing = "분류 고르기") { ui.nav.open(Sheet.Categories(target.id)) }
@@ -295,8 +300,8 @@ private fun SavedFoot(memo: Memo, job: TidyJob?, status: TidyStatus, away: Strin
                     WikiButton("연결하기", Modifier.weight(1f)) { ui.nav.root(Tab.SETTINGS) }
                 queued && status.hold != null -> WikiButton("다시 시도", Modifier.weight(1f), onClick = model::retryTidying)
                 queued -> {}
-                job?.task?.research == true && report?.live.orEmpty().isEmpty() ->
-                    WikiButton("다시 조사하기", Modifier.weight(1f)) { model.tidy(listOf(memo.id)) }
+                (job?.task?.research == true || job?.task?.request == true) && report?.live.orEmpty().isEmpty() ->
+                    WikiButton(if (job.task.request) "다시 고치기" else "다시 조사하기", Modifier.weight(1f)) { model.tidy(listOf(memo.id)) }
                 memo.waiting -> {
                     WikiButton("문서에 넣기", Modifier.weight(1f)) { ui.nav.open(Sheet.Place(memo.id)) }
                     WikiButton(if (job == null) "정리하기" else "다시 정리하기", Modifier.weight(1f)) { model.tidy(listOf(memo.id)) }
@@ -391,6 +396,7 @@ fun SectionSheet(docId: Long, index: Int) {
     if (parts.any(::isJoke)) ListRow("농담 빼기") {
         ui.model.change("농담을 뺐어요", { nav.open(null) }) { now -> withoutJokes(docId, index, now) }
     }
+    if (ui.model.tidying.connected && !doc.locked) ListRow("AI에게 고쳐 달라고 하기", sub = "이 단락에서 말한 것만 고쳐요") { nav.open(Sheet.Ask(docId, index)) }
     if (ui.model.tidying.connected && parts.count { !isJoke(it) } > 1) {
         ListRow(if (shortening) "줄이는 중" else "짧게 줄이기", sub = "사실은 그대로 두고 문장만 줄여요") {
             if (!shortening) {

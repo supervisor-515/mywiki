@@ -226,7 +226,7 @@ internal fun DraftRow.toDraft() =
     Draft(text, photos.toNames(), title, rev, section, mode?.let { name -> TidyMode.entries.find { it.name == name } })
 
 internal fun TidyJob.toRow() = TidyRow(
-    task.memoId, state.name, task.mode.name, task.target, task.wrong, tries, problem,
+    task.memoId, state.name, task.mode.name, task.target, task.wrong ?: task.section, tries, problem,
     json.encodeToString(TidyProgress.serializer(), progress), report?.let { json.encodeToString(TidyReport.serializer(), it) },
     task.research,
 )
@@ -237,7 +237,11 @@ internal fun SavedResult.toJob() =
 
 internal fun TidyRow.toJob() = TidyJob(
     // 메모 없이 문서를 다시 짜는 일은 문서 번호의 음수로 적혀 있다.
-    TidyTask(memoId, TidyMode.valueOf(mode), target, wrong, research, docId = if (memoId < 0) -memoId else null), TidyJob.State.valueOf(state),
+    TidyMode.valueOf(mode).let { mode ->
+        // 고쳐 달라는 일에는 틀린 문장이 없으므로 같은 칸에 단락을 적는다.
+        val request = mode == TidyMode.REQUEST
+        TidyTask(memoId, mode, target, wrong.takeUnless { request }, research, docId = if (memoId < 0) -memoId else null, section = wrong.takeIf { request })
+    }, TidyJob.State.valueOf(state),
     json.decodeFromString(TidyProgress.serializer(), progress), report?.let { json.decodeFromString(TidyReport.serializer(), it) },
     tries, problem,
 )

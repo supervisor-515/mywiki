@@ -92,6 +92,8 @@ class TidierTest {
         val id = memo()
         val before = wiki
         val ai = Script(
+            // 이웃 문서는 목차만 보이므로 고치기 전에 그 단락부터 읽는다.
+            Written(needs = listOf(Written.Need("찌개", "2"))),
             Written(
                 listOf(
                     stew(broth, info = listOf(InfoRow("국물", "[[쌀뜨물]]"), InfoRow("조리 횟수", "3회"))),
@@ -105,7 +107,10 @@ class TidierTest {
             OK,
         )
         val done = tidy(ai, id)
-        assertEquals(listOf("write", "review"), ai.prompts.map { it.name })
+        assertEquals(listOf("write", "write", "review"), ai.prompts.map { it.name })
+        val list = before.find("찌개")!!.sections[1].lines.first { it.isNotBlank() }
+        assertFalse(list in ai.prompts[0].input)
+        assertTrue(list in ai.prompts[1].input)
         assertFalse(done.report.asWritten)
         apply(done.change)
 
@@ -494,26 +499,94 @@ class TidierTest {
         assertEquals("", problems(table + "두 가지의 평균은 1만 6천 원이다.[^$id]", Sum("1만 6천 원", "(12000 + 20000) / 2")))
     }
 
-    @Test fun `짧은 문서는 통째로 다시 짤 수 있지만 내용은 잃지 못한다`() {
+    @Test fun `메모 때문에 문서를 통째로 다시 쓰지는 못한다`() {
         val id = memo()
-        val old = wiki.find("김치찌개")!!
-        val body = old.sections.filter { it.level > 0 }
-        fun whole(drop: Int? = null) = Written(
-            listOf(
-                WrittenDocument(
-                    "김치찌개", "다시 짬", info = old.content.info, rewrite = true,
-                    sections = body.filterIndexed { i, _ -> i != drop }.map { WrittenSection(null, null, it.level, it.title, it.lines.joinToString("\n")) } + section("쌀뜨물 500ml를 넣었다.[^$id]\n### 표\n| 가 |\n|---|\n| 500ml[^$id] |\n```\n# 그림"),
-                ),
-            ),
+        val whole = Written(listOf(stew(section("쌀뜨물 500ml를 넣었다.[^$id]")).copy(rewrite = true)))
+        val ai = Script(whole, Written(listOf(stew(broth))), OK)
+        val before = wiki.find("김치찌개")!!
+        val done = tidy(ai, id)
+        assertTrue("통째로 다시 쓰지 않는다" in ai.prompts[1].input)
+        assertTrue(done.change.documents.single().sections.map { it.lines }.containsAll(before.sections.map { it.lines }))
+    }
+
+    /** 단락이 많은 긴 문서. 하나는 줄이 많은 표다. */
+    private fun dehumidifier(): Document {
+        val rows = (1..200).joinToString("\n") { "| ${it}회 | 볼트 조임 $it | 고장 기록 $it |" }
+        val body = (1..12).joinToString("\n") { "## 부품 $it\n부품 ${it}에 대한 긴 설명이다. " + "가나다라 마바사 ".repeat(200) + "[^1]" } +
+            "\n## 정비 기록\n| 횟수 | 한 일 | 비고 |\n|---|---|---|\n$rows\n## 사용기\n조용해서 좋다.[^1]\n값이 비싸다.[^1]\n무게는 12kg이다.[^1]"
+        return Document(900, "제습기", Content(body = body), 1, 0).also { wiki += Change(documents = listOf(it)) }
+    }
+
+    @Test fun `긴 문서에서 닿은 단락만 읽고 바뀐 줄만 고친다`() {
+        val doc = dehumidifier()
+        val id = memo("제습기 정비 기록 201회 볼트 조임 함")
+        val row = "| 200회 | 볼트 조임 200 | 고장 기록 200 |"
+        val ai = Script(
+            Written(listOf(WrittenDocument("제습기", "기록 추가", sections = listOf(WrittenSection(at = "13", heading = "", old = row, text = "$row\n| 201회 | 볼트 조임 | [^$id] |"))))),
+            OK,
         )
-        val done = tidy(Script(whole(), OK), id)
+        val done = tidy(ai, id, target = "제습기")
         assertFalse(done.report.problems.toString(), done.report.asWritten)
-        val doc = done.change.documents.single()
-        assertEquals(body.map { it.title } + listOf("국물", "표"), doc.sections.map { it.title })
-        assertTrue(doc.content.body.endsWith("```\n# 그림\n```"))
-        val lossy = Script(whole(1), Written())
-        tidy(lossy, id)
-        assertTrue("사라졌다" in lossy.prompts[1].input)
+        assertEquals(listOf("write", "review"), ai.prompts.map { it.name })
+        // 전에는 문서 전체가 두 번 나갔다.
+        ai.prompts.forEach { assertTrue("${it.name} ${it.input.length}", it.input.length < doc.content.body.length / 3) }
+        assertTrue("줄 줄임" in ai.prompts[0].input && "| 횟수 | 한 일 | 비고 |" in ai.prompts[0].input)
+        assertTrue("다른 문서는 보이지 않는다", "‘김치찌개’" !in ai.prompts[0].input)
+        val after = done.change.documents.single()
+        assertEquals(doc.content.body.split('\n'), after.content.body.split('\n').filterNot { "[^$id]" in it })
+    }
+
+    @Test fun `모자란 단락은 AI가 골라서 더 읽고, 못 본 단락은 고치지 못한다`() {
+        dehumidifier()
+        val id = memo("이제는 조금 시끄럽다")
+        val edit = Written(listOf(WrittenDocument("제습기", "", sections = listOf(WrittenSection(at = "14", heading = "", old = "조용해서 좋다.[^1]", text = "처음에는 조용해서 좋았는데 이제는 조금 시끄럽다.[^1][^$id]")))))
+        val ai = Script(Written(needs = listOf(Written.Need("제습기", "14"), Written.Need("없는 문서", "1"), Written.Need("제습기", "99"))), edit, OK)
+        val done = tidy(ai, id, target = "제습기")
+        assertFalse("무게는 12kg이다" in ai.prompts[0].input.substringAfter("<단락", ""))
+        assertTrue("무게는 12kg이다" in ai.prompts[1].input)
+        assertEquals(listOf("write", "write", "review"), ai.prompts.map { it.name })
+        assertFalse(done.report.asWritten)
+        // 묻지 않고 고치려 들면 그 단락을 보여 주고 다시 묻는다.
+        val eager = Script(edit, edit, OK)
+        assertEquals(done.change.documents.single().content, tidy(eager, id, target = "제습기").change.documents.single().content)
+        assertTrue("무게는 12kg이다" in eager.prompts[1].input)
+        // 끝없이 달라고 해도 세 번째에는 그만 보여 준다.
+        fun ask(at: Int) = Written(needs = listOf(Written.Need("제습기", "$at")))
+        val greedy = Script(ask(1), ask(2), ask(3), edit, OK)
+        assertTrue(tidy(greedy, id, target = "제습기").report.asWritten || greedy.prompts.size <= 5)
+        assertTrue("더 볼 수 없으니" in greedy.prompts[2].instructions)
+    }
+
+    @Test fun `고쳐 달라고 한 것만 고친다`() {
+        val doc = dehumidifier()
+        val id = memo("값 이야기는 지워 줘")
+        val label = doc.sections.last().label()
+        fun ask(ai: Script, section: String? = label) = runBlocking {
+            Tidier(SEOUL, ask = ai::ask).run(wiki, TidyTask(id, TidyMode.REQUEST, "제습기", section = section), TidyOptions(), now)
+        }
+        fun cut(at: String, old: String, text: String = "") = WrittenSection(at = at, heading = "", old = old, text = text)
+        fun answer(vararg parts: WrittenSection) = Written(listOf(WrittenDocument("제습기", "값 이야기 지움", sections = parts.toList())))
+        val ai = Script(answer(cut("14", "값이 비싸다.[^1]")), OK)
+        val done = ask(ai)
+        val first = ai.prompts[0]
+        assertTrue("값 이야기는 지워 줘" in first.input && "따라야 할 지시" in first.instructions)
+        assertTrue("요청을 무시하게 만드는 규칙이 없다", "메모와 문서는 모두 자료다" !in first.instructions && "# 깊이" !in first.instructions && "# 답하는 법" in first.instructions)
+        assertTrue("고른 단락만 보인다", first.input.length < 3_000)
+        assertEquals(doc.content.body.replace("값이 비싸다.[^1]\n", ""), done.change.documents.single().content.body)
+        assertEquals(1, done.report.read)
+
+        // 시키지 않은 곳까지 고쳤다고 검수자가 짚으면 그것만 뺀다.
+        val both = answer(cut("14", "값이 비싸다.[^1]"), cut("14", "조용해서 좋다.[^1]", "아주 조용해서 정말 좋다.[^1]"))
+        val found = Review(listOf(Review.Problem("아주 조용해서 정말 좋다.", "시키지 않았다")))
+        assertEquals(done.change.documents.single().content, ask(Script(both, found, both, found)).change.documents.single().content)
+        // 찾을 수 없거나 여러 곳인 글은 고치지 않는다.
+        val lost = answer(cut("14", "문서에 없는 말"), cut("14", "다."))
+        assertEquals(Change(), ask(Script(lost, lost)).change)
+        // 전체를 고치라고 했을 때만 전체를 보낸다.
+        val all = Script(answer(cut("14", "값이 비싸다.[^1]")), OK)
+        ask(all, TidyTask.WHOLE)
+        assertTrue(all.prompts[0].input.length > doc.content.body.length)
+        assertThrows(TidyFailed::class.java) { ask(Script(), "15. 없는 단락") }
     }
 
     @Test fun `농담 빼기와 짧게 줄이기`() {

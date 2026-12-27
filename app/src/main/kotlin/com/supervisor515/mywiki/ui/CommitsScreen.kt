@@ -122,7 +122,7 @@ fun CommitsScreen(commits: Commits, openUrl: (String) -> Unit) {
             }
             if (queued == 0 && shallow.isNotEmpty()) item {
                 WikiButton("${shallow.size}개는 코드까지 보고 더 채우기", Modifier.screenPadding().fillMaxWidth()) { ui.model.deepen(shallow.map { it.task.memoId }) }
-                Quiet("커밋 글만 보고 정리했던 것이에요. 제목뿐인 커밋의 내용을 GitHub에서 찾아 문서를 채워요. 리포마다 ChatGPT를 보통 네 번, 많으면 일곱 번 써요.")
+                Quiet("커밋 글만 보고 정리했던 것이에요. 제목뿐인 커밋의 내용을 GitHub에서 찾아 문서를 채워요. 리포마다 ChatGPT를 보통 네 번, 많으면 아홉 번 써요.")
             }
             items(rows, key = { "job ${it.task.memoId}" }) { job ->
                 ListRow(

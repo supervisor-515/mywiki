@@ -44,6 +44,8 @@ import com.supervisor515.mywiki.R
 import com.supervisor515.mywiki.core.tidy.TidyMode
 import com.supervisor515.mywiki.core.wiki.Revision
 import com.supervisor515.mywiki.core.wiki.Section
+import com.supervisor515.mywiki.core.tidy.TidyTask
+import com.supervisor515.mywiki.core.tidy.label
 import com.supervisor515.mywiki.core.wiki.cleanTitle
 import com.supervisor515.mywiki.core.wiki.delete
 import com.supervisor515.mywiki.core.wiki.rename
@@ -83,6 +85,7 @@ fun SheetHost(defaultMode: TidyMode) {
                 is Sheet.More -> MoreSheet(sheet.docId)
                 is Sheet.Backlinks -> BacklinksSheet(sheet.docId)
                 is Sheet.Contents -> ContentsSheet(sheet.docId)
+                is Sheet.Ask -> AskSheet(sheet.docId, sheet.index)
                 is Sheet.Append -> AppendSheet(sheet.docId)
                 is Sheet.Categories -> CategoriesSheet(sheet.docId)
                 is Sheet.Rename -> RenameSheet(sheet.docId)
@@ -163,6 +166,7 @@ private fun MoreSheet(docId: Long) {
         ui.model.startEditing(docId, null)
         nav.open(Route.Edit(docId))
     }
+    if (ui.model.tidying.connected && !doc.locked) ListRow("AI에게 고쳐 달라고 하기", sub = "말한 곳만 찾아서 고쳐요") { nav.open(Sheet.Ask(docId)) }
     if (ui.model.tidying.connected && !doc.locked) ListRow("조사해서 채우기", sub = "웹에서 찾아 출처와 함께 적어요") { nav.open(Sheet.Research(doc.title)) }
     if (ui.model.tidying.connected && !doc.locked) ListRow("새 형식으로 다시 정리", sub = "내용은 그대로 두고 짜임을 새로 해요") {
         ui.model.organize(listOf(docId))
@@ -214,7 +218,32 @@ private fun AppendSheet(docId: Long) {
         field, "보탤 내용", "새로 알게 된 것을 한 줄만 적어도 돼요",
         Modifier.screenPadding(), lines = TextFieldLineLimits.MultiLine(4, 8), autoFocus = true,
     )
+    if (model.tidying.connected && !doc.locked) TextAction("있는 글을 고치려면 AI에게 고쳐 달라고 하기", Modifier.padding(start = Space.x3), style = type.support) { ui.nav.open(Sheet.Ask(docId)) }
     SheetButton("완료", enabled = text.isNotBlank()) { model.append(docId) { ui.nav.open(null) } }
+}
+
+private val SCOPES = listOf(
+    Triple(null, "말한 곳만", "목차를 보고 필요한 단락만 읽어요"),
+    Triple(TidyTask.WHOLE, "문서 전체", "문서를 모두 읽어서 토큰을 많이 써요"),
+)
+
+@Composable
+private fun AskSheet(docId: Long, index: Int?) {
+    val ui = ui
+    val doc = ui.wiki.byId[docId] ?: return
+    val section = index?.let { doc.sections.getOrNull(it) ?: return }
+    val field = rememberTextFieldState()
+    var scope by rememberSaveable { mutableStateOf<String?>(null) }
+    SheetTitle(if (section == null) "‘${doc.title}’ 고쳐 달라고 하기" else "‘${section.title.ifEmpty { "첫머리" }}’ 단락 고쳐 달라고 하기")
+    WikiField(
+        field, "어떻게 고칠까요?", if (section == null) "예: 사용기에서 가격 이야기는 빼 줘" else "예: 두 번째 문단은 지우고 더 짧게",
+        Modifier.screenPadding().padding(bottom = Space.x2), lines = TextFieldLineLimits.MultiLine(2, 5), autoFocus = true,
+    )
+    if (section == null) Options(SCOPES, scope) { scope = it }
+    Quiet("말하지 않은 곳은 고치지 않아요. 결과를 보고 되돌릴 수 있어요.")
+    SheetButton("고치기", enabled = field.text.isNotBlank()) {
+        ui.model.request(docId, section?.label() ?: scope, field.text.toString()) { ui.nav.open(Route.Saved(it)) }
+    }
 }
 
 @Composable

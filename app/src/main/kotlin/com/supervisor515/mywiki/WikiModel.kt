@@ -189,6 +189,19 @@ class WikiModel(
         onQueued(change.memos.single().id)
     }
 
+    /**
+     * AI에게 [docId] 문서를 말한 대로 고치게 한다. 시킨 말은 메모로 남는다.
+     * @param section 고칠 단락. [TidyTask.section]과 같다.
+     */
+    fun request(docId: Long, section: String?, text: String, onQueued: (memoId: Long) -> Unit) = attempt {
+        val doc = wiki.value!!.byId.getValue(docId)
+        val change = store.change(records = { change ->
+            Records(listOf(TidyJob(TidyTask(change.memos.single().id, TidyMode.REQUEST, doc.title, section = section))))
+        }) { now -> saveMemo(text.trim(), emptyList(), now).let { saved -> saved.copy(memos = saved.memos.map { it.copy(waiting = false) }) } } ?: return@attempt
+        tidying.start()
+        onQueued(change.memos.single().id)
+    }
+
     /** 문서를 하나씩 위키의 형식으로 다시 짠다. */
     fun organize(docIds: List<Long>) = attempt {
         store.queue(docIds.map { TidyJob(TidyTask.organize(it)) })

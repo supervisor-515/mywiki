@@ -43,12 +43,15 @@ import com.supervisor515.mywiki.core.tidy.Shortened
 import com.supervisor515.mywiki.core.tidy.TidyMode
 import com.supervisor515.mywiki.core.tidy.TidyStep
 import com.supervisor515.mywiki.core.tidy.Written
+import com.supervisor515.mywiki.core.tidy.label
 import com.supervisor515.mywiki.core.wiki.edit
 import com.supervisor515.mywiki.core.wiki.editable
 import com.supervisor515.mywiki.core.wiki.saveMemo
 import com.supervisor515.mywiki.data.Photos
 import com.supervisor515.mywiki.data.WikiDatabase
 import com.supervisor515.mywiki.data.WikiStore
+import com.supervisor515.mywiki.data.toJob
+import com.supervisor515.mywiki.data.toRow
 import com.supervisor515.mywiki.data.openWikiDatabase
 import com.supervisor515.mywiki.tidy.Tidying
 import com.supervisor515.mywiki.ui.Actions
@@ -292,6 +295,43 @@ class WikiScreenTest {
         until { "270g" !in wiki.find("운동화")!!.content.body }
         see("다시 조사하기")
         assertTrue("시킨 말은 문서에 넣을 메모가 아니다", wiki.waiting.isEmpty())
+    }
+
+    @Test fun askToEditOneSection() {
+        startHeavy("운동화")
+        see("개요")
+        val doc = wiki.find("운동화")!!
+        val index = doc.sections.indexOfFirst { it.level > 0 && it.lines.any(String::isNotBlank) }
+        val old = doc.sections[index].lines.first(String::isNotBlank)
+        var input = ""
+        ai.answer = { prompt ->
+            if (prompt.name == "review") Review() else {
+                input = prompt.input
+                Written(listOf(WrittenDocument("운동화", "첫 줄 지움", sections = listOf(WrittenSection(at = doc.sections[index].number, heading = "", old = old, text = "")))))
+            }
+        }
+        nav.open(Sheet.Section(doc.id, index))
+        click("AI에게 고쳐 달라고 하기")
+        see("말하지 않은 곳은 고치지 않아요")
+        shot("sheet_ask")
+        compose.onNode(hasSetTextAction()).performTextInput("첫 줄은 지워 줘")
+        click("고치기")
+        see("‘운동화’ 문서를 말한 대로 고쳤어요")
+        see("단락 1개를 읽고")
+        shot("result_ask")
+        assertTrue("첫 줄은 지워 줘" in input && doc.sections.last().lines.last(String::isNotBlank) !in input.substringAfter("<단락"))
+        assertTrue(old !in wiki.find("운동화")!!.content.body)
+        assertTrue("시킨 말은 문서에 넣을 메모가 아니다", wiki.waiting.isEmpty())
+        val job = model.jobs.value.values.single { it.task.request }
+        assertEquals(job, job.toRow().toJob())
+        assertEquals(doc.sections[index].label(), job.task.section)
+        click("되돌리기")
+        until { wiki.find("운동화")!!.content == doc.content }
+        see("다시 고치기")
+
+        nav.open(Sheet.Ask(doc.id))
+        see("문서를 모두 읽어서 토큰을 많이 써요")
+        shot("sheet_ask_document")
     }
 
     @Test fun researchWithoutSourcesChangesNothing() {
@@ -625,7 +665,7 @@ class WikiScreenTest {
         until { model.tidying.status.value.step == TidyStep.WRITE }
         shot("tidying")
         click("대문으로 가기")
-        see("문서를 쓰는 중")
+        see("필요한 단락만 읽고 고치는 중")
         see("문서를 새로 만듦")
         shot("home_tidying")
         ai.gate!!.complete(Unit)

@@ -60,6 +60,8 @@ sealed interface Sheet {
     @Serializable data class Backlinks(val docId: Long) : Sheet
     @Serializable data class Contents(val docId: Long) : Sheet
     @Serializable data class Append(val docId: Long) : Sheet
+    /** AI에게 고쳐 달라고 한다. [index]가 null이면 문서에서 말한 곳을 찾는다. */
+    @Serializable data class Ask(val docId: Long, val index: Int? = null) : Sheet
     @Serializable data class Categories(val docId: Long) : Sheet
     @Serializable data class Rename(val docId: Long) : Sheet
     /** 지울 때 가리키던 곳을 어떻게 할지 */

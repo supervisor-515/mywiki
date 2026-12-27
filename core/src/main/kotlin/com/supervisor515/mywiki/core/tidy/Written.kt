@@ -28,7 +28,11 @@ data class Written(
     val newCategories: List<NewCategory> = emptyList(),
     /** 메모의 숫자로 계산해서 쓴 값들. 코드가 다시 계산해 본다. */
     val sums: List<Sum> = emptyList(),
-)
+    /** 쓰기 전에 더 읽어야 하는 단락 */
+    val needs: List<Need> = emptyList(),
+) {
+    @Serializable data class Need(val title: String, val at: String)
+}
 
 /** @property formula "12000 + 8500"처럼 메모의 숫자로 쓴 식 */
 @Serializable
@@ -72,6 +76,7 @@ data class WrittenDocument(
 /**
  * @property at 바꿀 단락 번호. null이면 새 단락
  * @property after 새 단락을 넣을 자리의 앞 단락 번호. null이면 맨 뒤
+ * @property old [at] 단락에서 [text]로 바꿀 글. 문서에 있는 그대로다. null이면 단락 전체를 바꾼다.
  */
 @Serializable
 data class WrittenSection(
@@ -80,6 +85,7 @@ data class WrittenSection(
     val level: Int = 2,
     val heading: String,
     val text: String,
+    val old: String? = null,
 )
 
 /** 코드를 더 볼지 물었을 때의 답 */
@@ -134,7 +140,13 @@ internal object Schema {
 
     private val newCategories = list(record("name" to text, "parent" to maybe, "description" to text))
     val found = record("home" to text, "related" to list(text), "corrected" to text)
-    val written = record(
+    /** 문서 하나를 통째로 다시 짤 때의 답 */
+    val organized = written(emptyArray(), emptyArray())
+
+    /** 바뀐 곳만 고칠 때의 답 */
+    val written = written(arrayOf("old" to maybe), arrayOf("needs" to list(record("title" to text, "at" to text))))
+
+    private fun written(part: Array<Pair<String, JsonObject>>, more: Array<Pair<String, JsonObject>>) = record(
         "documents" to list(
             record(
                 "title" to text,
@@ -145,12 +157,13 @@ internal object Schema {
                 "info" to list(record("name" to text, "value" to text)),
                 "rewrite" to type("boolean"),
                 "sections" to list(
-                    record("at" to maybe, "after" to maybe, "level" to type("integer"), "heading" to text, "text" to text),
+                    record("at" to maybe, "after" to maybe, "level" to type("integer"), "heading" to text, *part, "text" to text),
                 ),
             ),
         ),
         "newCategories" to newCategories,
         "sums" to list(record("number" to text, "formula" to text)),
+        *more,
     )
     val shelved = record("title" to text, "categories" to list(text), "parent" to maybe, "aliases" to list(text), "newCategories" to newCategories)
     val review = record("problems" to list(record("sentence" to text, "why" to text)))

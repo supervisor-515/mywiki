@@ -22,6 +22,9 @@ enum class TidyMode {
 
     /** 알맞은 문서에 넣기만 한다. */
     RAW,
+
+    /** 메모가 아니라 문서를 이렇게 고쳐 달라는 말이다. 말한 것만 고친다. 정리 방식으로는 고를 수 없다. */
+    REQUEST,
 }
 
 /**
@@ -29,14 +32,18 @@ enum class TidyMode {
  * @property target 넣을 문서가 정해져 있으면 그 제목
  * @property wrong 사용자가 틀렸다고 한 문장. 있으면 메모는 이미 문서에 들어 있고, 다른 문서의 같은 내용만 고친다.
  * @property research 메모에 적힌 것을 웹에서 찾아 [target] 문서를 채운다. 사용자가 시켰을 때만 쓴다.
+ * @property section [TidyMode.REQUEST]에서 고칠 단락의 "번호 제목". [WHOLE]이면 문서 전체, null이면 말한 곳을 찾는다.
  * @property docId 메모 없이 이 문서 하나를 위키의 형식으로 다시 짠다. 이때 [memoId]는 문서 번호의 음수다.
  */
 @Serializable
 data class TidyTask(
     val memoId: Long, val mode: TidyMode, val target: String? = null, val wrong: String? = null, val research: Boolean = false,
-    val docId: Long? = null,
+    val docId: Long? = null, val section: String? = null,
 ) {
+    val request get() = mode == TidyMode.REQUEST
+
     companion object {
+        const val WHOLE = "*"
         fun organize(docId: Long) = TidyTask(-docId, TidyMode.AUTO, docId = docId)
     }
 }
@@ -63,6 +70,9 @@ data class TidyProgress(
     /** [written]을 쓸 때 보여 준 문서의 판 */
     val base: Map<Long, Int> = emptyMap(),
     val rewritten: Boolean = false,
+    /** AI에게 보여 준 단락과, 더 달라고 한 횟수 */
+    val focus: Map<Long, Map<Int, Int>>? = null,
+    val reads: Int = 0,
     /** 코드를 볼지 물은 횟수, 다음에 보여 줄 것, 지금까지 알아낸 것 */
     val looks: Int = 0,
     val wants: List<Want> = emptyList(),
@@ -85,6 +95,8 @@ data class TidyReport(
     val kept: List<Kept> = emptyList(),
     /** 커밋 기록을 정리하면서 코드까지 볼지 따져 보았다. */
     val looked: Boolean = false,
+    /** AI에게 보여 준 단락의 수. 문서를 통째로 보여 줬으면 0 */
+    val read: Int = 0,
     val undo: Undo = Undo(emptyMap()),
     val model: String = "",
     val prompt: Int = 0,

@@ -91,7 +91,7 @@ class CommitsTest {
         val memo = Regex("""# 새 메모\n\[\^(\d+)]""").find(prompt.input)?.groupValues?.get(1)
         if (prompt.name == "review") Review()
         else if (prompt.name == "look") looked(prompt)
-        else Written(listOf(WrittenDocument("근무표 만들기", "커밋 정리", sections = listOf(WrittenSection(null, null, 2, "새 작업 $memo", "두 명씩 뽑게 바꿨다.[^$memo]")))))
+        else Written(listOf(WrittenDocument("근무표 만들기", "커밋 정리", sections = listOf(WrittenSection(null, null, 2, "새 작업", "두 명씩 뽑게 바꿨다.[^$memo]")))))
     }
     private var looked: (Prompt) -> Any = { Looked() }
     private val tidying by lazy { Tidying(store, ai, scope, looker = { commits }, clock = { now }) }
@@ -293,7 +293,7 @@ class CommitsTest {
         click("가져오기 시작")
         idle { commits.state.value.checkedAt != null && tidying.status.value.memoId != null }
         compose.waitUntil(5_000) { compose.waitForIdle(); compose.onAllNodesWithText("차례를 기다려요").fetchSemanticsNodes().isNotEmpty() }
-        compose.waitUntil(5_000) { compose.waitForIdle(); compose.onAllNodesWithText("문서를 쓰는 중").fetchSemanticsNodes().isNotEmpty() }
+        compose.waitUntil(5_000) { compose.waitForIdle(); compose.onAllNodesWithText("필요한 단락만 읽고 고치는 중").fetchSemanticsNodes().isNotEmpty() }
         shot("commits_tidying")
         ai.gate!!.complete(Unit)
         tidied()

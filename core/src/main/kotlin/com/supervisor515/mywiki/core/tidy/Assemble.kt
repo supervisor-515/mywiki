@@ -55,6 +55,7 @@ internal class Assembly(
  * @param target 꼭 고쳐야 하는 문서의 제목
  * @param near 거짓이면 문서를 하나만 고친다.
  * @param free 이 메모를 근거로 쓴 문장이 없어도 된다.
+ * @param focus 문서마다 AI에게 보여 준 단락. 보여 주지 않은 단락은 고치지 못한다. null이면 모두 보여 준 것이다.
  * @param organize 있는 문서를 다시 짜는 일이다. 고칠 것이 없으면 그대로 두어도 되고, 분류도 다시 고른다.
  * @param whole 통째로 올린 문서. 글은 AI의 답이 아니라 여기서 온다.
  */
@@ -71,6 +72,7 @@ internal fun Wiki.assemble(
     whole: Imported? = null,
     research: Research? = null,
     organize: Boolean = false,
+    focus: Focus? = null,
 ): Assembly {
     val problems = ArrayList<String>()
     val skipped = ArrayList<String>()
@@ -110,7 +112,7 @@ internal fun Wiki.assemble(
             problems += "‘$title’ 문서에 내용이 없다."
             continue
         }
-        var sections = if (whole != null) parseSections(wiki.merged(old, whole, memo.photos).body) else merge(old, doc, jokes, organize, problems)
+        var sections = if (whole != null) parseSections(wiki.merged(old, whole, memo.photos).body) else merge(old, doc, jokes, organize, focus?.let { it[old?.id].orEmpty() }, problems)
         if (research != null) sections = sections.withSources(research, today)
         val photos = memo.photos.filter { photo -> edited.none { photo in it.after.content.body } && sections.none { s -> s.lines.any { photo in it } } }
         if (photos.isNotEmpty()) sections = sections.withPhotos(photos, memo.id)
@@ -157,18 +159,29 @@ internal fun Wiki.assemble(
 }
 
 /** 옛 단락에 새 단락을 끼워 넣는다. 사진과 출처 목록은 AI가 빠뜨려도 남긴다. */
-private fun merge(old: Document?, doc: WrittenDocument, jokes: Boolean, organize: Boolean, problems: MutableList<String>): List<Section> {
+private fun merge(old: Document?, doc: WrittenDocument, jokes: Boolean, organize: Boolean, opened: Map<Int, Int>?, problems: MutableList<String>): List<Section> {
     val before = old?.sections.orEmpty()
     val known = before.flatMap { it.lines }.flatMap(::sentences).mapTo(HashSet()) { it.trim() }
     val keep = before.flatMap { it.lines.zip(it.lines.kinds()) }.filter { it.second == LineKind.PHOTO || it.second == LineKind.NOTE }.map { it.first.trim() }
     val whole = doc.rewrite && old != null
-    if (whole && !organize && old.content.size > MAX_REWRITE) problems += "‘${doc.title}’ 문서는 길다. rewrite를 false로 하고 바뀐 단락만 쓴다."
+    if (whole && !organize) {
+        problems += "‘${doc.title}’ 문서를 통째로 다시 쓰지 않는다. rewrite를 false로 하고 바뀐 곳만 쓴다."
+        return before
+    }
     val replaced = HashMap<Int, Section>()
     val inserted = HashMap<Int, MutableList<Section>>()
     for (part in doc.sections) {
-        val at = part.at?.takeUnless { whole }?.let { number -> before.indexOfFirst { it.level > 0 && sameNumber(it.number, number) } }
+        val at = part.at?.takeUnless { whole }?.let(before::at)
         if (at == -1) {
             problems += "‘${doc.title}’ 문서에는 ${part.at} 단락이 없다."
+            continue
+        }
+        if (at != null && opened != null && at !in opened) {
+            problems += "‘${doc.title}’ 문서의 ${part.at} 단락은 보여 주지 않았다. 고치지 마라."
+            continue
+        }
+        if (at != null && opened != null && part.old == null && before[at].text.length > opened.getValue(at)) {
+            problems += "‘${doc.title}’ 문서의 ${part.at} 단락은 일부만 보여 주었다. old에 바꿀 줄을 적고 그 줄만 고친다."
             continue
         }
         val level = part.level.coerceIn(2, 4)
@@ -182,11 +195,18 @@ private fun merge(old: Document?, doc: WrittenDocument, jokes: Boolean, organize
                     if (jokes) line else sentences(line).filterNot { isJoke(it) && it.trim() !in known }.joinToString("").trimEnd()
                 else -> line
             }
-        }.let { if (it.count { line -> line.trimStart().startsWith("```") } % 2 == 1) it + "```" else it }
+        }.let { if (it.count { line -> line.trimStart().startsWith("```") } % 2 == 1 && part.old == null) it + "```" else it }
         val heading = oneLine(part.heading).removeHeading().replace(NUMBERING, "").trim()
+        if (at != null && part.old != null) {
+            val now = replaced[at] ?: before[at]
+            val patched = now.patched(part.old, lines)
+            if (patched == null) problems += "‘${doc.title}’ 문서의 ${part.at} 단락에서 “${part.old.trim().take(60)}”을(를) 한 곳으로 찾을 수 없다. old에는 문서의 글을 글자 그대로, 한 곳만 가리키게 적는다."
+            else replaced[at] = now.copy(lines = patched + now.lines.filter { it.trim() in keep && it !in patched })
+            continue
+        }
         if (at != null) {
             val kept = before[at].lines.filter { it.trim() in keep && it !in lines }
-            replaced[at] = before[at].copy(title = heading.ifEmpty { before[at].title }, lines = lines + kept)
+            replaced[at] = before[at].copy(title = if (before[at].level == 0) "" else heading.ifEmpty { before[at].title }, lines = lines + kept)
             continue
         }
         if (heading.isEmpty()) {
@@ -214,6 +234,22 @@ private fun merge(old: Document?, doc: WrittenDocument, jokes: Boolean, organize
             addAll(inserted[i].orEmpty())
         }
     }
+}
+
+/** [old]를 [new]로 바꾼 줄들. [old]가 없거나 여러 곳이면 null. [new]가 비었으면 지운다. */
+private fun Section.patched(old: String, new: List<String>): List<String>? {
+    val wanted = old.replace("\r\n", "\n").split('\n').map(String::trimEnd).dropWhile(String::isEmpty).dropLastWhile(String::isEmpty)
+    if (wanted.isEmpty()) return null
+    val text = lines.map(String::trimEnd)
+    val fresh = if (new.all(String::isBlank)) emptyList() else new
+    val whole = (0..text.size - wanted.size).filter { text.subList(it, it + wanted.size) == wanted }
+    if (whole.size == 1) return lines.take(whole[0]) + fresh + lines.drop(whole[0] + wanted.size)
+    // 줄 가운데의 한 문장만 적었을 수도 있다.
+    val part = wanted.joinToString("\n").trim()
+    val body = text.joinToString("\n")
+    val from = body.indexOf(part)
+    if (whole.isNotEmpty() || from < 0 || body.indexOf(part, from + 1) >= 0) return null
+    return body.replaceRange(from, from + part.length, fresh.joinToString("\n").trim()).split('\n')
 }
 
 /** 글에서 가리킨 웹 출처를 맨 끝에 적는다. 주소는 AI가 아니라 검색 결과에서 온다. */

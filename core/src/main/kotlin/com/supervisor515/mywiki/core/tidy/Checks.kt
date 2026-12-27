@@ -179,8 +179,9 @@ internal fun calculate(formula: String): BigDecimal? {
 /**
  * 고친 문서 하나를 검사한다.
  * @param sourced 단락마다 근거 번호가 있어야 한다.
+ * @param whole 있던 내용이 모두 남아 있어야 한다.
  */
-internal fun Edited.check(evidence: Evidence, sourced: Boolean = true): List<String> = buildList {
+internal fun Edited.check(evidence: Evidence, sourced: Boolean = true, whole: Boolean = true): List<String> = buildList {
     val title = after.title
     val known = before?.let(::facts).orEmpty().mapTo(HashSet()) { it.text.trim() }
     val limit = maxOf(after.memoIds.size, facts(after).size)
@@ -219,7 +220,7 @@ internal fun Edited.check(evidence: Evidence, sourced: Boolean = true): List<Str
         if (wrong.isNotEmpty()) add("‘$title’: 단락 제목 “$heading”에 메모에 없는 숫자가 있다.")
     }
 
-    if (before != null) addAll(losses(before, after, evidence.correction))
+    if (before != null && whole) addAll(losses(before, after, evidence.correction))
 }
 
 /** 이미 있던 내용을 잃었는지 */

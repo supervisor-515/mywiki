@@ -35,9 +35,12 @@ import java.time.ZoneId
 /** 이보다 작은 위키는 문서를 모두 보여 주고 찾기 단계를 건너뛴다. */
 private const val SMALL_WIKI = 6_000
 
-/** 한 번에 보여 줄 문서와 옛 메모의 글자 수 */
-private const val MAX_SHOWN = 60_000
-private const val MAX_SOURCES = 20_000
+/** 함께 보여 줄 옛 메모의 글자 수. 문서를 통째로 다시 짤 때는 더 본다. */
+private const val MAX_SOURCES = 5_000
+private const val MAX_ALL_SOURCES = 20_000
+
+/** AI가 단락을 더 달라고 할 수 있는 횟수 */
+private const val MAX_READS = 2
 
 /** 문서 목록에 올릴 개수. 더 많으면 메모와 가까운 것만 올린다. */
 private const val MAX_LISTED = 200
@@ -73,7 +76,7 @@ class Tidier(private val zone: ZoneId, private val looker: Looker? = null, priva
         // 문서를 다시 짜는 일에는 메모가 없다.
         val memo = if (task.docId != null) Memo(task.memoId, now, "") else wiki.memoById.getValue(task.memoId)
         val run = Run(wiki, memo, task, options, now, from, save)
-        if (task.docId == null && task.wrong == null && !task.research && commitRepo(memo.text) == null && isDocument(memo.text)) return run.shelve()
+        if (task.docId == null && task.wrong == null && !task.research && !task.request && commitRepo(memo.text) == null && isDocument(memo.text)) return run.shelve()
         if (task.docId != null) return run.organize()
         return if (commitRepo(memo.text) == null && (task.mode == TidyMode.RAW || task.mode == TidyMode.SPELL)) run.placeAsWritten() else run.rewrite()
     }
@@ -126,7 +129,7 @@ class Tidier(private val zone: ZoneId, private val looker: Looker? = null, priva
             redirects = assembly?.change?.redirects.orEmpty().filterValues { it != null }.keys.toList(),
             skipped = assembly?.skipped.orEmpty(),
             undo = assembly?.change?.undo ?: Undo(emptyMap()),
-            looked = progress.looks > 0, prompt = PROMPT_VERSION, calls = progress.calls, tokens = progress.tokens,
+            looked = progress.looks > 0, read = progress.focus.orEmpty().values.sumOf { it.size }, prompt = PROMPT_VERSION, calls = progress.calls, tokens = progress.tokens,
         )
 
         /** 문장은 건드리지 않고 넣을 자리만 찾는다. */
@@ -174,41 +177,52 @@ class Tidier(private val zone: ZoneId, private val looker: Looker? = null, priva
                 update(progress.copy(step = TidyStep.WRITE))
             }
             // 이어서 하는 사이에 문서가 바뀌었으면 쓴 것을 버리고 다시 쓴다.
-            if (progress.written != null && stale(wiki, progress)) {
-                update(progress.copy(step = TidyStep.WRITE, written = null, rewritten = false))
+            if (progress.focus == null || stale(wiki, progress)) {
+                val found = aim(progress.documents.mapNotNull(wiki::find).distinctBy { it.id })
+                if (task.wrong != null) progress = progress.copy(documents = progress.documents.filter { wiki.find(it)?.id in found })
+                val base = progress.documents.mapNotNull(wiki::find).associate { it.id to it.rev }
+                update(progress.copy(step = TidyStep.WRITE, written = null, rewritten = false, focus = found, reads = 0, base = base))
             }
             val documents = progress.documents.mapNotNull(wiki::find).distinctBy { it.id }
             if (task.wrong != null && documents.isEmpty()) return Tidied(Change(), report(null))
-            val sources = sourcesFor(documents)
             val research = progress.research
-            val prompt = Prompts.write(wiki, memo, documents, sources, progress.home, task, options, zone, research)
-            val base = documents.associate { it.id to it.rev }
-            val known = (sources + memo).associateBy { it.id }
-
+            var sources = sourcesFor(documents)
+            fun prompt() = Prompts.write(
+                wiki, memo, documents, sources, progress.home, task, options, zone, research, focus = progress.focus, last = progress.reads >= MAX_READS,
+            )
+            val base = progress.base
             var raw = ""
             var written = progress.written
             if (written == null) {
-                raw = send(prompt)
-                written = parseAnswer(raw)
+                while (true) {
+                    raw = send(prompt())
+                    written = parseAnswer(raw)
+                    // 보여 준 단락으로 모자라면 AI가 고른 단락만 더 보여 준다.
+                    val focus = written?.let { progress.focus!!.open(needs(it, documents)) }
+                    if (focus == null || focus == progress.focus || progress.reads >= MAX_READS) break
+                    update(progress.copy(focus = focus, reads = progress.reads + 1))
+                    sources = sourcesFor(documents)
+                }
                 update(progress.copy(step = TidyStep.REVIEW, written = written, base = base))
             }
+            val known = (sources + memo).associateBy { it.id }
             while (true) {
                 val answer = written
                 val assembly = answer?.let { assemble(it, base.keys) }
                 val evidence = Evidence(known, zone, research, answer?.sums.orEmpty(), task.wrong?.let(::refsIn)?.toSet(), documents)
                 val problems = when {
                     assembly == null -> listOf("답을 정해진 형식으로 읽을 수 없다.")
-                    else -> assembly.problems + evidence.wrongSums + assembly.edited.flatMap { it.check(evidence) } +
-                        if (task.wrong == null && !task.research && !commits && assembly.skipped.isEmpty()) missingFrom(memo, assembly.edited, zone) else emptyList()
+                    else -> assembly.problems + evidence.wrongSums + assembly.edited.flatMap { it.check(evidence, sourced = !task.request, whole = !task.request) } +
+                        if (task.wrong == null && !task.request && !task.research && !commits && assembly.skipped.isEmpty()) missingFrom(memo, assembly.edited, zone) else emptyList()
                 }.ifEmpty { review(assembly!!, known.values, answer) }
                 if (problems.isEmpty()) return finish(assembly!!)
                 if (progress.rewritten) {
-                    if (commits) return salvage(written ?: Written(), evidence(known, documents), base.keys, problems)
+                    if (commits || task.request) return salvage(written ?: Written(), evidence(known, documents), base.keys, problems)
                     if (task.wrong != null || task.research) return Tidied(Change(), report(null).copy(problems = problems))
                     val home = task.target ?: written?.documents?.firstOrNull { wiki.find(cleanTitle(it.title))?.locked != true }?.title ?: progress.home
                     return putAsWritten(home.orEmpty(), memo.text).let { Tidied(it.change, it.report.copy(asWritten = true, problems = problems)) }
                 }
-                raw = send(Prompts.rewrite(prompt, raw.ifEmpty { lenient.encodeToString(Written.serializer(), written ?: Written()) }, problems))
+                raw = send(Prompts.rewrite(prompt(), raw.ifEmpty { lenient.encodeToString(Written.serializer(), written ?: Written()) }, problems))
                 written = parseAnswer(raw)
                 update(progress.copy(written = written, rewritten = true))
             }
@@ -225,7 +239,7 @@ class Tidier(private val zone: ZoneId, private val looker: Looker? = null, priva
             while (progress.looks == 0 || progress.looks < MAX_LOOKS && progress.wants.isNotEmpty()) {
                 val shown = progress.wants.takeIf { it.isNotEmpty() }?.let { looker!!.look(repo, it) }
                 asked += progress.wants
-                val answer = parseAnswer<Looked>(send(Prompts.look(first.text, doc, progress.notes, shown, last = progress.looks == MAX_LOOKS - 1))) ?: Looked()
+                val answer = parseAnswer<Looked>(send(Prompts.look(wiki, first.text, doc, progress.notes, shown, last = progress.looks == MAX_LOOKS - 1))) ?: Looked()
                 // 보여 준 적 없는 숫자나 커밋이 든 말은 근거로 삼지 않는다.
                 val seen = digits(first.text + "\n" + shown.orEmpty())
                 val notes = if (shown == null) emptyList() else answer.notes.mapNotNull { note ->
@@ -245,7 +259,7 @@ class Tidier(private val zone: ZoneId, private val looker: Looker? = null, priva
             val sums = answer.sums.filter { evidence(listOf(it)).wrongSums.isEmpty() }
             val proof = evidence(sums)
             fun sound(documents: List<WrittenDocument>) = assemble(answer.copy(documents = documents, sums = sums), shown).let { made ->
-                made.problems.isEmpty() && made.edited.all { it.check(proof).isEmpty() }
+                made.problems.isEmpty() && made.edited.all { it.check(proof, sourced = !task.request, whole = !task.request).isEmpty() }
             }
             // 검수에서 짚은 문장이 든 단락은 숫자가 맞아도 믿지 않는다.
             fun blamed(part: WrittenSection) = plain(part.text).let { text ->
@@ -276,7 +290,7 @@ class Tidier(private val zone: ZoneId, private val looker: Looker? = null, priva
             val doc = organized ?: return Tidied(Change(), report(null))
             if (progress.step == TidyStep.FIND) update(choose())
             if (progress.written != null && stale(wiki, progress)) update(progress.copy(step = TidyStep.WRITE, written = null, rewritten = false))
-            val sources = sourcesFor(listOf(doc))
+            val sources = sourcesFor(listOf(doc), MAX_ALL_SOURCES)
             val known = sources.associateBy { it.id }
             val prompt = Prompts.write(wiki, memo, listOf(doc), sources, null, task, options, zone, null, doc)
             val base = mapOf(doc.id to doc.rev)
@@ -351,11 +365,12 @@ class Tidier(private val zone: ZoneId, private val looker: Looker? = null, priva
 
         fun assemble(written: Written, shown: Set<Long>, whole: Imported? = null) = wiki.assemble(
             memo, written, shown, now = now, today = today, whole = whole, research = progress.research,
-            jokes = options.tone != Tone.MILD && task.mode != TidyMode.SERIOUS,
+            jokes = task.request || options.tone != Tone.MILD && task.mode != TidyMode.SERIOUS,
             target = organized?.title ?: task.target.takeIf { task.wrong == null }?.let { wiki.find(it)?.title ?: cleanTitle(it) },
-            near = !task.research && task.docId == null && (options.near || task.wrong != null),
-            free = task.wrong != null || task.research || task.docId != null,
+            near = !task.research && task.docId == null && (options.near && task.target == null || task.wrong != null),
+            free = task.wrong != null || task.research || task.request || task.docId != null,
             organize = task.docId != null,
+            focus = progress.focus,
         )
 
         suspend fun review(assembly: Assembly, sources: Collection<Memo>, written: Written): List<String> =
@@ -363,7 +378,7 @@ class Tidier(private val zone: ZoneId, private val looker: Looker? = null, priva
 
         suspend fun reviewed(assembly: Assembly, sources: Collection<Memo>, written: Written): List<Review.Problem> {
             if (assembly.edited.isEmpty()) return emptyList()
-            val review = parseAnswer<Review>(send(Prompts.review(memo, sources, assembly.edited, task, zone, written, progress.research))) ?: throw TidyFailed("review_format")
+            val review = parseAnswer<Review>(send(Prompts.review(wiki, progress.focus, memo, sources, assembly.edited, task, zone, written, progress.research))) ?: throw TidyFailed("review_format")
             save(progress)
             return review.problems
         }
@@ -373,10 +388,10 @@ class Tidier(private val zone: ZoneId, private val looker: Looker? = null, priva
             if (task.docId != null) return progress.copy(step = TidyStep.WRITE, documents = listOfNotNull(organized?.title))
             if (task.research) {
                 val target = task.target!!
-                val found = answer(Prompts.research(wiki.find(target), target, memo.text, today))
+                val found = answer(Prompts.research(wiki, wiki.find(target), target, memo.text, today))
                 val research = researchFrom(found, memo.id)
                 if (research.sources.isEmpty()) throw TidyFailed("no_sources")
-                return progress.copy(step = TidyStep.WRITE, documents = fit(listOf(target) + wiki.around(target) + wiki.near(target, 2).map { it.title }), home = target, research = research)
+                return progress.copy(step = TidyStep.WRITE, documents = fit(listOf(target)), home = target, research = research)
             }
             val next = progress.copy(step = TidyStep.WRITE)
             if (task.wrong != null) {
@@ -384,33 +399,59 @@ class Tidier(private val zone: ZoneId, private val looker: Looker? = null, priva
                 val same = wiki.documents.filter { doc -> doc.title != task.target && !doc.locked && doc.memoIds.any(ids::contains) }
                 return next.copy(documents = same.take(MAX_DOCUMENTS).map { it.title })
             }
+            // 넣을 문서가 정해져 있으면 다른 문서는 보지도 고치지도 않는다.
+            task.target?.let { return next.copy(documents = fit(listOf(it))) }
             if (wiki.documents.sumOf { it.content.body.length } <= SMALL_WIKI) {
                 return next.copy(documents = wiki.near(memo.text, Int.MAX_VALUE).map { it.title })
             }
-            val target = task.target
-            val picks = if (target != null) {
-                listOf(target) + if (options.near) wiki.around(target) + wiki.near(memo.text, 3).map { it.title } else emptyList()
-            } else {
-                val found = find()
-                // AI가 새 문서라고 해도, 이름이 비슷한 문서가 있으면 함께 보여 준다.
-                val rest = found.related.take(4) + wiki.around(found.home) + wiki.near(found.home + "\n" + memo.text, 2).map { it.title }
-                (listOf(cleanTitle(found.home)) + rest).also { return progress.copy(step = TidyStep.WRITE, home = cleanTitle(found.home), documents = fit(it)) }
+            val found = find()
+            val home = cleanTitle(found.home)
+            // AI가 새 문서라고 해도, 이름이 비슷한 문서가 있으면 함께 보여 준다.
+            val rest = found.related.take(4) + wiki.near(home + "\n" + memo.text, 2).map { it.title }
+            return progress.copy(step = TidyStep.WRITE, home = home, documents = fit(listOf(home) + rest))
+        }
+
+        fun fit(titles: List<String>): List<String> = titles.mapNotNull(wiki::find).distinctBy { it.id }.take(MAX_DOCUMENTS).map { it.title }
+
+        /** 처음에 보여 줄 단락. 첫 문서에서만 고르고 다른 문서는 목차만 보여 준다. */
+        fun aim(documents: List<Document>): Focus {
+            if (task.wrong != null) return documents.associate { it.id to it.saying(task.wrong) }.filterValues { it.isNotEmpty() }
+            val query = memo.text + progress.research?.text.orEmpty()
+            return documents.withIndex().associate { (i, doc) ->
+                doc.id to when {
+                    i > 0 -> emptyMap()
+                    task.section == TidyTask.WHOLE -> doc.everything()
+                    task.section != null -> emptyMap<Int, Int>().let { none -> mapOf(doc.id to none).open(listOf(doc to doc.placed(task.section))).getValue(doc.id) }
+                    else -> doc.aim(query)
+                }
             }
-            return next.copy(documents = fit(picks))
         }
 
-        /** 너무 길어지지 않게 앞에서부터 담는다. */
-        fun fit(titles: List<String>): List<String> {
-            var room = MAX_SHOWN
-            return titles.mapNotNull(wiki::find).distinctBy { it.id }.take(MAX_DOCUMENTS)
-                .filterIndexed { i, doc -> (i == 0 || doc.content.body.length <= room).also { if (it) room -= doc.content.body.length } }
-                .map { it.title }
+        /** 사용자가 고른 단락. 그 사이 번호가 바뀌었으면 제목으로 찾는다. */
+        fun Document.placed(label: String): Int = sections.indices.firstOrNull { sections[it].label() == label }
+            ?: sections.indices.singleOrNull { sections[it].title == label.substringAfter(' ') } ?: throw TidyFailed("no_section")
+
+        /** 답에서 달라고 했거나, 보지 않고 고치려고 한 단락 */
+        fun needs(answer: Written, documents: List<Document>): List<Pair<Document, Int>> {
+            fun spot(title: String, at: String) = documents.find { it.id == wiki.find(cleanTitle(title))?.id && !it.locked }
+                ?.let { doc -> doc.sections.at(at).takeIf { it >= 0 }?.let { doc to it } }
+            val blind = answer.documents.flatMap { doc ->
+                doc.sections.mapNotNull { part ->
+                    part.at?.let { spot(doc.title, it) }?.takeIf { (old, at) ->
+                        val room = progress.focus?.get(old.id)?.get(at)
+                        room == null || part.old == null && old.sections[at].text.length > room
+                    }
+                }
+            }
+            return blind + if (answer.documents.isEmpty() || blind.isNotEmpty()) answer.needs.mapNotNull { spot(it.title, it.at) } else emptyList()
         }
 
-        /** 고칠 문장의 근거를 다시 볼 수 있게 옛 메모를 함께 보여 준다. 다 담지 못하면 앞 문서와 새 메모를 먼저 담는다. */
-        fun sourcesFor(documents: List<Document>): List<Memo> {
-            var room = MAX_SOURCES
-            return documents.flatMap { doc -> doc.memoIds.sortedDescending() }.distinct().filter { it != memo.id }
+        /** 보여 준 단락의 근거를 다시 볼 수 있게 옛 메모를 함께 보여 준다. 다 담지 못하면 앞 문서와 새 메모를 먼저 담는다. */
+        fun sourcesFor(documents: List<Document>, max: Int = MAX_SOURCES): List<Memo> {
+            var room = max
+            val focus = progress.focus
+            fun Document.cited() = if (focus == null) memoIds else focus[id].orEmpty().keys.flatMap { refsIn(sections[it].text) }.distinct()
+            return documents.flatMap { doc -> doc.cited().sortedDescending() }.distinct().filter { it != memo.id }
                 .mapNotNull(wiki.memoById::get)
                 // 통째로 올린 글은 문서에 그대로 들어 있다.
                 .filterNot { isDocument(it.text) }
@@ -463,12 +504,6 @@ fun stale(wiki: Wiki, progress: TidyProgress): Boolean = progress.base.any { (id
 fun titleOf(memo: Memo): String {
     val first = cleanTitle(plain(memo.text.lineSequence().firstOrNull { it.isNotBlank() }.orEmpty()))
     return (if (first.length > 22) first.take(22).trim() + "…" else first).ifEmpty { "제목 없는 메모" }
-}
-
-/** 상위 문서와 하위 문서 */
-private fun Wiki.around(title: String): List<String> {
-    val doc = find(title) ?: return emptyList()
-    return listOfNotNull(doc.parentId?.let(byId::get)?.takeUnless { it.gone }?.title) + documents.filter { it.parentId == doc.id }.take(3).map { it.title }
 }
 
 /** 메모와 가까운 문서부터. 제목이 메모에 나오거나 드문 글자 짝이 겹칠수록 가깝다. */
