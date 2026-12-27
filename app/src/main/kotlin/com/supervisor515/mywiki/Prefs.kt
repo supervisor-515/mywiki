@@ -15,10 +15,12 @@ data class Look(val theme: Theme = Theme.AUTO, val size: Int = 100)
 /**
  * AI 정리 설정
  * @property near 메모가 들어갈 문서 말고 이웃 문서도 고친다.
+ * @property edits 문서를 직접 고치면 고친 곳을 정리한다.
  * @property notify 앱을 나가 있을 때 정리가 끝나면 알린다.
  */
 data class TidyPrefs(
     val mode: TidyMode = TidyMode.AUTO, val tone: Tone = Tone.MILD, val near: Boolean = true, val notify: Boolean = false,
+    val edits: Boolean = true,
 )
 
 /** 비밀이 아닌 간단한 설정 */
@@ -39,7 +41,7 @@ class Prefs(context: Context) {
         TidyPrefs(
             TidyMode.entries.find { it.name == prefs.getString("tidy_mode", null) } ?: TidyMode.AUTO,
             Tone.entries.find { it.name == prefs.getString("jokes", null) } ?: Tone.MILD,
-            prefs.getBoolean("near", true), prefs.getBoolean("notify", false),
+            prefs.getBoolean("near", true), prefs.getBoolean("notify", false), prefs.getBoolean("edits", true),
         ),
     )
     val tidy: StateFlow<TidyPrefs> = tidyState
@@ -47,7 +49,7 @@ class Prefs(context: Context) {
     fun setTidy(tidy: TidyPrefs) {
         prefs.edit {
             putString("tidy_mode", tidy.mode.name).putString("jokes", tidy.tone.name)
-            putBoolean("near", tidy.near).putBoolean("notify", tidy.notify)
+            putBoolean("near", tidy.near).putBoolean("notify", tidy.notify).putBoolean("edits", tidy.edits)
         }
         tidyState.value = tidy
     }

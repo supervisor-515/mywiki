@@ -17,6 +17,8 @@ import com.supervisor515.mywiki.core.wiki.Wiki
 import com.supervisor515.mywiki.core.wiki.WikiFile
 import com.supervisor515.mywiki.core.wiki.importAll
 import com.supervisor515.mywiki.core.wiki.place
+import com.supervisor515.mywiki.core.wiki.edit
+import com.supervisor515.mywiki.core.wiki.editable
 import com.supervisor515.mywiki.core.wiki.saveMemo
 import com.supervisor515.mywiki.core.wiki.setLocked
 import kotlinx.coroutines.runBlocking
@@ -369,15 +371,72 @@ class TidierTest {
         }
     }
 
-    @Test fun `쉬는 사이 문서가 바뀌었으면 다시 쓴다`() {
+    @Test fun `쉬는 사이 보여 준 단락이 바뀌었을 때만 다시 쓴다`() {
         val id = memo()
+        val start = wiki
         var saved = TidyProgress()
         assertThrows(IOException::class.java) { tidy(Script(Written(listOf(stew(broth))), IOException()), id) { saved = it } }
-        val doc = wiki.byId.getValue(1)
-        wiki += Change(documents = listOf(doc.copy(rev = 4)))
+        val shown = saved.focus!!.getValue(1).keys
+        val text = wiki.byId.getValue(1).sections
+        // 다른 단락을 고쳤으면 받아 둔 답을 그대로 쓰고 검수만 한다. 사용자가 고친 글은 남는다.
+        val other = text.indices.first { it !in shown && text[it].lines.any(String::isNotBlank) }
+        wiki += wiki.edit(1, 3, other, "내가 고친 글이다.", now)!!
         assertTrue(stale(wiki, saved))
+        val kept = Script(OK)
+        val done = tidy(kept, id, from = saved)
+        assertEquals(listOf("review"), kept.prompts.map { it.name })
+        assertTrue("내가 고친 글이다." in done.change.documents.single().content.body && "500ml" in done.change.documents.single().content.body)
+        // 보여 준 단락을 고쳤으면 그 단락을 다시 보고 쓴다.
+        wiki = start
+        wiki += wiki.edit(1, 3, shown.first(), "내가 고친 글이다.", now)!!
         val ai = Script(Written(listOf(stew(broth))), OK)
         assertEquals(5, tidy(ai, id, from = saved).report.items.single().n)
+    }
+
+    @Test fun `직접 고친 뒤에는 고친 단락만 보고 정리한다`() {
+        val doc = dehumidifier()
+        fun edit(at: Int, text: (String) -> String): Pair<Wiki, Change> = wiki to wiki.edit(900, wiki.byId.getValue(900).rev, at, text(wiki.byId.getValue(900).editable(at)), now)!!
+        val last = doc.sections.lastIndex
+        // 지우기만 했거나 오타만 고쳤으면 AI를 부르지 않는다.
+        edit(last) { it.replace("값이 비싸다.[^1]\n", "") }.let { (old, change) -> assertNull(old.afterEdit(change)) }
+        edit(last) { it.replace("조용해서", "조용하여") }.let { (old, change) -> assertNull(old.afterEdit(change)) }
+        // 숫자가 바뀌면 오타가 아니다.
+        edit(last) { it.replace("12kg", "13kg") }.let { (old, change) -> assertTrue(old.afterEdit(change) != null) }
+
+        val (old, change) = edit(last) { it.replace("값이 비싸다.[^1]", "값 내림 이제 살만함") }
+        val task = old.afterEdit(change)!!
+        assertEquals("값이 비싸다.[^1]", task.removed)
+        apply(change)
+        val before = wiki.byId.getValue(900)
+        fun run(ai: Script) = runBlocking { Tidier(SEOUL, ask = ai::ask).run(wiki, task, TidyOptions(), now) }
+        val id = task.memoId
+        val ai = Script(Written(listOf(WrittenDocument("제습기", "문장 다듬음", sections = listOf(WrittenSection(at = "14", heading = "", old = "값 내림 이제 살만함[^$id]", text = "값이 내려서 이제 살 만하다.[^$id]"))))), OK)
+        val done = run(ai)
+        assertEquals(before.content.body.replace("값 내림 이제 살만함", "값이 내려서 이제 살 만하다."), done.change.documents.single().content.body)
+        assertEquals(1, done.report.read)
+        ai.prompts.forEach { assertTrue("${it.input.length}", it.input.length < 3_500) }
+        assertTrue("값이 비싸다." in ai.prompts[0].input && "되살리지 않는다" in ai.prompts[0].instructions)
+        // 고칠 것이 없으면 한 번만 묻고, 믿을 수 없는 답이면 내가 쓴 대로 둔다.
+        val none = Script(Written())
+        assertTrue(run(none).change.documents.isEmpty())
+        assertEquals(1, none.prompts.size)
+        val wrong = Written(listOf(WrittenDocument("제습기", "", sections = listOf(WrittenSection(at = "14", heading = "", old = "값 내림 이제 살만함[^$id]", text = "값이 77만 원이다.[^$id]")))))
+        assertEquals(Change(), run(Script(wrong, wrong)).change)
+        // 정리하기 전에 고친 것을 취소했으면 할 일이 없다.
+        wiki += Change(documents = listOf(doc.copy(rev = 5)))
+        assertEquals(Change(), run(Script()).change)
+    }
+
+    @Test fun `다시 짜는 사이에 직접 고친 문서는 다시 보내지 않는다`() {
+        val doc = dehumidifier()
+        var saved = TidyProgress()
+        val part = Written(listOf(WrittenDocument("제습기", "", sections = listOf(WrittenSection(at = "14", heading = "사용기", text = doc.sections.last().lines.joinToString("\n"))))))
+        fun run(ai: Script, from: TidyProgress = TidyProgress()) = runBlocking { Tidier(SEOUL, ask = ai::ask).run(wiki, TidyTask.organize(900), TidyOptions(), now, from) { saved = it } }
+        run(Script(part, OK, OK))
+        wiki += wiki.edit(900, 1, doc.sections.lastIndex, "직접 고친 글이다.", now)!!
+        val done = run(Script(), saved)
+        assertEquals(Change(), done.change)
+        assertEquals(listOf(EDITED_MEANWHILE), done.report.problems)
     }
 
     @Test fun `바로잡은 내용이 같은 근거를 쓰는 다른 문서로 퍼진다`() {

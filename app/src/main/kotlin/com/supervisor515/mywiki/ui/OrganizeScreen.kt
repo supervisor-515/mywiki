@@ -22,6 +22,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.supervisor515.mywiki.core.tidy.EDITED_MEANWHILE
 import com.supervisor515.mywiki.core.tidy.PROMPT_VERSION
 import com.supervisor515.mywiki.core.wiki.Document
 import com.supervisor515.mywiki.core.wiki.Wiki
@@ -119,6 +120,7 @@ private fun OrganizeRow(job: TidyJob, running: Boolean) {
                 item != null && stuck.isNotEmpty() -> "정리함. 단락 ${stuck.size}개는 원래 글로 두었어요"
                 item != null -> "정리함. 누르면 바뀐 곳을 봐요"
                 job.report?.undone == true -> "되돌림"
+                report?.problems == listOf(EDITED_MEANWHILE) -> "정리하는 사이에 직접 고쳐서 그대로 두었어요"
                 stuck.isNotEmpty() || report?.problems?.isNotEmpty() == true -> "바뀐 단락이 모두 검사에 걸려서 그대로 두었어요"
                 else -> "고칠 것이 없었어요"
             },

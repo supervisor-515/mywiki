@@ -7,6 +7,7 @@ import android.provider.OpenableColumns
 import com.supervisor515.mywiki.core.tidy.TidyFailed
 import com.supervisor515.mywiki.core.tidy.TidyMode
 import com.supervisor515.mywiki.core.tidy.TidyTask
+import com.supervisor515.mywiki.core.tidy.afterEdit
 import com.supervisor515.mywiki.core.tidy.correct
 import com.supervisor515.mywiki.core.tidy.refsIn
 import com.supervisor515.mywiki.core.wiki.Archive
@@ -71,6 +72,7 @@ class WikiModel(
     val tidying: Tidying,
     private val scope: CoroutineScope,
     private val defaultMode: () -> TidyMode = { TidyMode.AUTO },
+    private val tidyEdits: () -> Boolean = { true },
 ) {
     val wiki: StateFlow<Wiki?> = store.wiki
     val jobs: StateFlow<Map<Long, TidyJob>> = store.jobs
@@ -404,12 +406,18 @@ class WikiModel(
         }
     }
 
+    /** 직접 고친 글을 저장한다. 새로 쓴 것이 있으면 AI가 고친 단락만 이어서 정리한다. */
     fun saveEdit(docId: Long, onSaved: () -> Unit) = attempt {
         val id = Draft.editOf(docId)
         val draft = draft(id) ?: return@attempt
-        val change = finish(id) { now -> edit(docId, draft.rev!!, draft.section, draft.text, now) }
+        var task: TidyTask? = null
+        val change = finish(id, records = { change ->
+            if (tidyEdits() && tidying.connected) task = wiki.value!!.afterEdit(change)
+            Records(listOfNotNull(task?.let(::TidyJob)))
+        }) { now -> edit(docId, draft.rev!!, draft.section, draft.text, now) }
         onSaved()
-        if (change != null) message.value = Message("저장했어요", change.undo)
+        if (task != null) tidying.start()
+        if (change != null) message.value = Message(if (task == null) "저장했어요" else "저장했어요. 고친 곳만 정리할게요", change.undo)
     }
 
     fun revert(docId: Long, n: Int, onDone: () -> Unit = {}) = attempt {

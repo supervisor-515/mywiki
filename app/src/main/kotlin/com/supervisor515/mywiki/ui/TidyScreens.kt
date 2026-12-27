@@ -100,6 +100,7 @@ fun TidyJob.headline(wiki: Wiki): String {
     val title = first?.let { wiki.byId[it.docId]?.title }
     return when {
         task.request && report?.undone != true -> if (first == null) "‘${task.target}’ 문서를 고치지 않았어요" else "‘$title’ 문서를 말한 대로 고쳤어요"
+        task.edit && report?.undone != true -> if (first == null) "‘${task.target}’ 문서에서 더 고칠 것이 없었어요" else "‘$title’ 문서에서 고친 곳을 정리했어요"
         report == null -> "메모를 정리하지 못했어요"
         first == null && task.research -> "조사했지만 문서는 고치지 않았어요"
         task.research && !report.undone -> if (first?.fresh == true) "조사해서 ‘$title’ 문서를 만들었어요" else "조사한 내용으로 ‘$title’ 문서를 채웠어요"
@@ -121,7 +122,7 @@ fun TidyJob.headline(wiki: Wiki): String {
 fun TidyJob.news(wiki: Wiki, jobs: Map<Long, TidyJob>): String? = when {
     // 문서를 다시 짜는 일은 하나하나 알리지 않고 모두 끝났을 때만 알린다.
     task.docId != null -> "문서 정리를 마쳤어요".takeIf { jobs.values.none { it.task.docId != null && it.state == TidyJob.State.QUEUED } }
-    task.wrong != null && report?.items.isNullOrEmpty() -> null
+    (task.wrong != null || task.edit) && report?.items.isNullOrEmpty() -> null
     else -> headline(wiki)
 }
 
@@ -151,7 +152,7 @@ fun TidyBanner() {
             when {
                 organizing && status.hold == null -> "문서를 새 형식으로 정리하고 있어요. ${documents.size}개 남았어요."
                 organizing -> "정리할 문서가 ${documents.size}개 남았어요. ${status.hold.reason()}"
-                status.hold == null && running != null -> "메모를 정리하고 있어요. ${STEPS[status.step.ordinal]}"
+                status.hold == null && running != null -> (if (jobs[running]?.task?.edit == true) "직접 고친 곳을" else "메모를") + " 정리하고 있어요. ${STEPS[status.step.ordinal]}"
                 else -> "메모 ${memos.size}개는 저장했어요. ${status.hold.reason()}"
             },
             Modifier.padding(start = Space.x2, end = Space.x4).semantics { liveRegion = LiveRegionMode.Polite }, style = type.support, color = colors.ink,
@@ -192,7 +193,7 @@ fun SavedScreen(memoId: Long) {
                     Lead(if (memo.waiting) "아직 문서에 넣지 않았어요." else "문서에 넣었어요.")
                 }
                 TidyJob.State.QUEUED -> if (status.memoId == memoId) {
-                    Title(if (job.task.research) "‘${job.task.target}’ 문서를 조사하고 있어요" else if (job.task.request) "‘${job.task.target}’ 문서를 고치고 있어요" else "메모를 정리하고 있어요")
+                    Title(if (job.task.research) "‘${job.task.target}’ 문서를 조사하고 있어요" else if (job.task.request) "‘${job.task.target}’ 문서를 고치고 있어요" else if (job.task.edit) "‘${job.task.target}’ 문서에서 고친 곳을 정리하고 있어요" else "메모를 정리하고 있어요")
                     Steps(status.step.ordinal, job.task.research, commitRepo(memo.text) != null)
                 } else {
                     Title(if (job.task.request) "고칠 차례를 기다려요" else "메모를 저장했어요")

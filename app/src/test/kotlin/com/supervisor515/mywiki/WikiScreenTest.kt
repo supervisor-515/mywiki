@@ -297,6 +297,27 @@ class WikiScreenTest {
         assertTrue("시킨 말은 문서에 넣을 메모가 아니다", wiki.waiting.isEmpty())
     }
 
+    @Test fun editingTidiesOnlyWhatChanged() {
+        val inputs = ArrayList<String>()
+        ai.answer = { prompt ->
+            inputs += prompt.input
+            if (prompt.name == "review") Review()
+            else Written(listOf(WrittenDocument("김치찌개", "문장 다듬음", sections = listOf(WrittenSection(at = "2", heading = "", old = "50분 끓임 더 진함[^13]", text = "50분간 끓이면 더 진하다.[^13]")))))
+        }
+        start(Route.Doc(1), Sheet.Section(1, 1))
+        click("직접 고치기")
+        until { nav.top.route is Route.Edit }
+        compose.onNode(hasSetTextAction()).performTextReplacement("50분 끓임 더 진함")
+        click("저장")
+        until { "50분간 끓이면 더 진하다.[^13]" in wiki.byId.getValue(1).content.body }
+        see("‘김치찌개’ 문서에서 고친 곳을 정리했어요")
+        assertEquals(listOf("write", "review"), ai.asked)
+        assertTrue(inputs.all { "참치 캔 하나가 들어갔다" !in it.substringAfter("<단락") && "앞다리살]] 300g" in it })
+        val job = model.jobs.value.values.single { it.task.edit }
+        assertEquals(job, job.toRow().toJob())
+        assertTrue(wiki.waiting.isEmpty())
+    }
+
     @Test fun askToEditOneSection() {
         startHeavy("운동화")
         see("개요")

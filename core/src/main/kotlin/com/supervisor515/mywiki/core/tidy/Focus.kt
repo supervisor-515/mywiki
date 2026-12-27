@@ -1,5 +1,6 @@
 package com.supervisor515.mywiki.core.tidy
 
+import com.supervisor515.mywiki.core.wiki.Change
 import com.supervisor515.mywiki.core.wiki.Document
 import com.supervisor515.mywiki.core.wiki.LineKind
 import com.supervisor515.mywiki.core.wiki.Section
@@ -70,6 +71,36 @@ internal fun Document.saying(wrong: String): Map<Int, Int> {
         }
     }.take(MAX_NEEDS).associate { it.index to SEED }
 }
+
+/** [memoId]를 근거로 단 단락. 사용자가 방금 고친 곳이다. */
+internal fun Document.touched(memoId: Long): Map<Int, Int> =
+    sections.indices.filter { memoId in refsIn(sections[it].text) }.take(MAX_NEEDS).associateWith { SEED }
+
+/** 보여 준 단락의 번호와 글이 같으면 같은 값 */
+internal fun Document.mark(opened: Map<Int, Int>): Int = opened.keys.sorted().map { i -> sections.getOrNull(i)?.let { it.number to it.lines } }.hashCode()
+
+/** 이만큼도 달라지지 않았으면 오타를 고친 것으로 본다. */
+private const val TYPO = 6
+
+/**
+ * 사용자가 직접 고친 뒤에 AI가 정리할 것이 있으면 그 일을 돌려준다. 고친 곳은 코드로 찾으므로 여기서는 AI를 쓰지 않는다.
+ * @param change [Wiki.edit]의 결과. 지우기만 했으면 메모가 없다.
+ */
+fun Wiki.afterEdit(change: Change): TidyTask? {
+    val memo = change.memos.singleOrNull() ?: return null
+    val after = change.documents.single()
+    val before = byId[after.id] ?: return null
+    if (after.locked) return null
+    fun Document.lines() = content.body.split('\n').filter(String::isNotBlank)
+    val removed = before.lines() - after.lines().toSet()
+    val added = after.lines().filter { memo.id in refsIn(it) }
+    val typos = added.all { line ->
+        removed.any { old -> digits(plain(old)) == digits(plain(line)) && pairs(plain(old)).let { a -> pairs(plain(line)).let { b -> (a - b).size + (b - a).size <= TYPO } } }
+    }
+    return if (typos) null else TidyTask(memo.id, TidyMode.EDIT, after.title, removed = removed.joinToString("\n").take(MAX_REMOVED).ifEmpty { null })
+}
+
+private const val MAX_REMOVED = 1_500
 
 /** 문서 전체. 사용자가 전체를 고치라고 했을 때만 쓴다. */
 internal fun Document.everything(): Map<Int, Int> = sections.indices.associateWith { Int.MAX_VALUE }

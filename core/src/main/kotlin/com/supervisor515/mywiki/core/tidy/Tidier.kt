@@ -76,7 +76,7 @@ class Tidier(private val zone: ZoneId, private val looker: Looker? = null, priva
         // 문서를 다시 짜는 일에는 메모가 없다.
         val memo = if (task.docId != null) Memo(task.memoId, now, "") else wiki.memoById.getValue(task.memoId)
         val run = Run(wiki, memo, task, options, now, from, save)
-        if (task.docId == null && task.wrong == null && !task.research && !task.request && commitRepo(memo.text) == null && isDocument(memo.text)) return run.shelve()
+        if (task.docId == null && task.wrong == null && !task.research && !task.request && !task.edit && commitRepo(memo.text) == null && isDocument(memo.text)) return run.shelve()
         if (task.docId != null) return run.organize()
         return if (commitRepo(memo.text) == null && (task.mode == TidyMode.RAW || task.mode == TidyMode.SPELL)) run.placeAsWritten() else run.rewrite()
     }
@@ -177,12 +177,16 @@ class Tidier(private val zone: ZoneId, private val looker: Looker? = null, priva
                 update(progress.copy(step = TidyStep.WRITE))
             }
             // 이어서 하는 사이에 문서가 바뀌었으면 쓴 것을 버리고 다시 쓴다.
-            if (progress.focus == null || stale(wiki, progress)) {
+            if (progress.focus == null || touched()) {
                 val found = aim(progress.documents.mapNotNull(wiki::find).distinctBy { it.id })
                 if (task.wrong != null) progress = progress.copy(documents = progress.documents.filter { wiki.find(it)?.id in found })
                 val base = progress.documents.mapNotNull(wiki::find).associate { it.id to it.rev }
-                update(progress.copy(step = TidyStep.WRITE, written = null, rewritten = false, focus = found, reads = 0, base = base))
+                update(progress.copy(step = TidyStep.WRITE, written = null, rewritten = false, focus = found, reads = 0, base = base, reviewed = false))
+            } else if (stale(wiki, progress)) {
+                // 사용자가 같은 문서의 다른 곳을 고쳤을 뿐이면 이미 받은 답을 그대로 쓴다.
+                update(progress.copy(base = progress.base.mapValues { (id, _) -> wiki.byId.getValue(id).rev }))
             }
+            if (task.edit && progress.focus!!.values.all { it.isEmpty() }) return Tidied(Change(), report(null))
             val documents = progress.documents.mapNotNull(wiki::find).distinctBy { it.id }
             if (task.wrong != null && documents.isEmpty()) return Tidied(Change(), report(null))
             val research = progress.research
@@ -203,7 +207,7 @@ class Tidier(private val zone: ZoneId, private val looker: Looker? = null, priva
                     update(progress.copy(focus = focus, reads = progress.reads + 1))
                     sources = sourcesFor(documents)
                 }
-                update(progress.copy(step = TidyStep.REVIEW, written = written, base = base))
+                update(progress.copy(step = TidyStep.REVIEW, written = written, base = base, marks = marks()))
             }
             val known = (sources + memo).associateBy { it.id }
             while (true) {
@@ -213,11 +217,11 @@ class Tidier(private val zone: ZoneId, private val looker: Looker? = null, priva
                 val problems = when {
                     assembly == null -> listOf("답을 정해진 형식으로 읽을 수 없다.")
                     else -> assembly.problems + evidence.wrongSums + assembly.edited.flatMap { it.check(evidence, sourced = !task.request, whole = !task.request) } +
-                        if (task.wrong == null && !task.request && !task.research && !commits && assembly.skipped.isEmpty()) missingFrom(memo, assembly.edited, zone) else emptyList()
+                        if (task.wrong == null && !task.request && !task.edit && !task.research && !commits && assembly.skipped.isEmpty()) missingFrom(memo, assembly.edited, zone) else emptyList()
                 }.ifEmpty { review(assembly!!, known.values, answer) }
                 if (problems.isEmpty()) return finish(assembly!!)
                 if (progress.rewritten) {
-                    if (commits || task.request) return salvage(written ?: Written(), evidence(known, documents), base.keys, problems)
+                    if (commits || task.request || task.edit) return salvage(written ?: Written(), evidence(known, documents), base.keys, problems)
                     if (task.wrong != null || task.research) return Tidied(Change(), report(null).copy(problems = problems))
                     val home = task.target ?: written?.documents?.firstOrNull { wiki.find(cleanTitle(it.title))?.locked != true }?.title ?: progress.home
                     return putAsWritten(home.orEmpty(), memo.text).let { Tidied(it.change, it.report.copy(asWritten = true, problems = problems)) }
@@ -227,6 +231,11 @@ class Tidier(private val zone: ZoneId, private val looker: Looker? = null, priva
                 update(progress.copy(written = written, rewritten = true))
             }
         }
+
+        /** 보여 준 단락이 그 사이 바뀌었는지 */
+        fun touched() = progress.base.keys.any { id -> wiki.byId[id]?.takeUnless { it.gone }?.mark(progress.focus?.get(id).orEmpty()) != progress.marks[id] }
+
+        fun marks() = progress.base.keys.mapNotNull { id -> wiki.byId[id]?.let { id to it.mark(progress.focus?.get(id).orEmpty()) } }.toMap()
 
         suspend fun lookable() = commits && isThin(first.text) && looker?.allowed(commitRepo(first.text)!!) == true
 
@@ -289,7 +298,8 @@ class Tidier(private val zone: ZoneId, private val looker: Looker? = null, priva
         suspend fun organize(): Tidied {
             val doc = organized ?: return Tidied(Change(), report(null))
             if (progress.step == TidyStep.FIND) update(choose())
-            if (progress.written != null && stale(wiki, progress)) update(progress.copy(step = TidyStep.WRITE, written = null, rewritten = false))
+            // 문서를 통째로 다시 보내지 않는다. 사용자가 고친 글이 먼저다.
+            if (progress.written != null && stale(wiki, progress)) return Tidied(Change(), report(null).copy(problems = listOf(EDITED_MEANWHILE)))
             val sources = sourcesFor(listOf(doc), MAX_ALL_SOURCES)
             val known = sources.associateBy { it.id }
             val prompt = Prompts.write(wiki, memo, listOf(doc), sources, null, task, options, zone, null, doc)
@@ -365,10 +375,10 @@ class Tidier(private val zone: ZoneId, private val looker: Looker? = null, priva
 
         fun assemble(written: Written, shown: Set<Long>, whole: Imported? = null) = wiki.assemble(
             memo, written, shown, now = now, today = today, whole = whole, research = progress.research,
-            jokes = task.request || options.tone != Tone.MILD && task.mode != TidyMode.SERIOUS,
-            target = organized?.title ?: task.target.takeIf { task.wrong == null }?.let { wiki.find(it)?.title ?: cleanTitle(it) },
+            jokes = task.request || !task.edit && (options.tone != Tone.MILD) && task.mode != TidyMode.SERIOUS,
+            target = organized?.title ?: task.target.takeIf { task.wrong == null && !(task.edit && written.documents.isEmpty()) }?.let { wiki.find(it)?.title ?: cleanTitle(it) },
             near = !task.research && task.docId == null && (options.near && task.target == null || task.wrong != null),
-            free = task.wrong != null || task.research || task.request || task.docId != null,
+            free = task.wrong != null || task.research || task.request || task.edit || task.docId != null,
             organize = task.docId != null,
             focus = progress.focus,
         )
@@ -377,9 +387,9 @@ class Tidier(private val zone: ZoneId, private val looker: Looker? = null, priva
             reviewed(assembly, sources, written).map { "“${plain(it.sentence).trim()}”: ${it.why}" }
 
         suspend fun reviewed(assembly: Assembly, sources: Collection<Memo>, written: Written): List<Review.Problem> {
-            if (assembly.edited.isEmpty()) return emptyList()
+            if (assembly.edited.isEmpty() || progress.reviewed) return emptyList()
             val review = parseAnswer<Review>(send(Prompts.review(wiki, progress.focus, memo, sources, assembly.edited, task, zone, written, progress.research))) ?: throw TidyFailed("review_format")
-            save(progress)
+            update(progress.copy(reviewed = review.problems.isEmpty()))
             return review.problems
         }
 
@@ -420,6 +430,7 @@ class Tidier(private val zone: ZoneId, private val looker: Looker? = null, priva
             return documents.withIndex().associate { (i, doc) ->
                 doc.id to when {
                     i > 0 -> emptyMap()
+                    task.edit -> doc.touched(memo.id)
                     task.section == TidyTask.WHOLE -> doc.everything()
                     task.section != null -> emptyMap<Int, Int>().let { none -> mapOf(doc.id to none).open(listOf(doc to doc.placed(task.section))).getValue(doc.id) }
                     else -> doc.aim(query)
@@ -496,6 +507,9 @@ internal fun researchFrom(answer: Answer, memoId: Long): Research {
     text = MD_LINK.replace(text) { match -> ref(match.groupValues[1]) ?: match.value }
     return Research(text, sources)
 }
+
+/** 문서를 다시 짜는 사이에 사용자가 직접 고쳤다. */
+const val EDITED_MEANWHILE = "정리하는 사이에 직접 고친 문서라서 그대로 두었다."
 
 /** 그 사이 근거로 삼은 문서가 바뀌었는지 */
 fun stale(wiki: Wiki, progress: TidyProgress): Boolean = progress.base.any { (id, rev) -> wiki.byId[id]?.rev != rev }

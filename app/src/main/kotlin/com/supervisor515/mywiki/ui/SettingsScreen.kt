@@ -141,6 +141,7 @@ private fun TidySettings(tidy: TidyPrefs, onChange: (TidyPrefs) -> Unit) {
     SectionCap("AI 정리")
     SettingRow("기본 정리 방식", sub = "글마다 따로 고를 수도 있어요", value = tidy.mode.label()) { choosingMode = true }
     SwitchRow("이웃 문서도 고치기", "새 메모로 틀려진 문장만 고쳐요. 문서를 정해서 쓴 글은 그 문서만 고쳐요", tidy.near) { onChange(tidy.copy(near = it)) }
+    SwitchRow("직접 고친 곳도 정리하기", "고친 단락만 읽어요. 오타를 고치거나 지우기만 하면 돌지 않아요", tidy.edits) { onChange(tidy.copy(edits = it)) }
     SwitchRow(
         "정리가 끝나면 알림", if (refused) "폰 설정에서 이 앱의 알림을 허용해 주세요" else "앱을 나가 있을 때만 알려요", tidy.notify,
     ) { on -> if (on && TidyNotice.needsPermission(context)) ask.launch(Manifest.permission.POST_NOTIFICATIONS) else onChange(tidy.copy(notify = on)) }

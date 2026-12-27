@@ -82,7 +82,7 @@ class AppContainer(app: Application) {
         schedule = { TidyWorker.schedule(app, it) },
         looker = { commits },
     )
-    val model = WikiModel(store, photos, tidying, scope, defaultMode = { prefs.tidy.value.mode })
+    val model = WikiModel(store, photos, tidying, scope, defaultMode = { prefs.tidy.value.mode }, tidyEdits = { prefs.tidy.value.edits })
 
     val google = GoogleAccess(app)
     val backups: Backups = Backups(

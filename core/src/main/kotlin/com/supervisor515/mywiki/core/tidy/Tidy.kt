@@ -25,6 +25,9 @@ enum class TidyMode {
 
     /** 메모가 아니라 문서를 이렇게 고쳐 달라는 말이다. 말한 것만 고친다. 정리 방식으로는 고를 수 없다. */
     REQUEST,
+
+    /** 사용자가 문서를 직접 고친 뒤다. 메모에는 새로 쓴 문장이 있고 이미 문서에 들어 있다. 고친 곳만 정리한다. */
+    EDIT,
 }
 
 /**
@@ -33,14 +36,16 @@ enum class TidyMode {
  * @property wrong 사용자가 틀렸다고 한 문장. 있으면 메모는 이미 문서에 들어 있고, 다른 문서의 같은 내용만 고친다.
  * @property research 메모에 적힌 것을 웹에서 찾아 [target] 문서를 채운다. 사용자가 시켰을 때만 쓴다.
  * @property section [TidyMode.REQUEST]에서 고칠 단락의 "번호 제목". [WHOLE]이면 문서 전체, null이면 말한 곳을 찾는다.
+ * @property removed [TidyMode.EDIT]에서 사용자가 지운 글
  * @property docId 메모 없이 이 문서 하나를 위키의 형식으로 다시 짠다. 이때 [memoId]는 문서 번호의 음수다.
  */
 @Serializable
 data class TidyTask(
     val memoId: Long, val mode: TidyMode, val target: String? = null, val wrong: String? = null, val research: Boolean = false,
-    val docId: Long? = null, val section: String? = null,
+    val docId: Long? = null, val section: String? = null, val removed: String? = null,
 ) {
     val request get() = mode == TidyMode.REQUEST
+    val edit get() = mode == TidyMode.EDIT
 
     companion object {
         const val WHOLE = "*"
@@ -73,6 +78,10 @@ data class TidyProgress(
     /** AI에게 보여 준 단락과, 더 달라고 한 횟수 */
     val focus: Map<Long, Map<Int, Int>>? = null,
     val reads: Int = 0,
+    /** 보여 준 단락의 글이 그대로인지 알아보는 값 */
+    val marks: Map<Long, Int> = emptyMap(),
+    /** [written]이 검수까지 넘었다. */
+    val reviewed: Boolean = false,
     /** 코드를 볼지 물은 횟수, 다음에 보여 줄 것, 지금까지 알아낸 것 */
     val looks: Int = 0,
     val wants: List<Want> = emptyList(),
