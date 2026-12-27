@@ -66,15 +66,22 @@ data class Document(
         LINK.findAll(content.allText()).mapTo(LinkedHashSet()) { it.groupValues[1] }
     }
 
-    /** 근거가 된 메모. 순서가 곧 각주 번호다. */
+    /** 이 문서에 들어간 메모. 글 속의 표시로 찾고, 화면에는 보이지 않는다. */
     val memoIds: List<Long> by lazy(LazyThreadSafetyMode.PUBLICATION) {
         REF.findAll(content.allText()).map { it.groupValues[1].toLong() }.distinct().toList()
     }
 
-    /** 이름을 붙여 적어 둔 출처. 순서대로 메모 다음 번호를 매긴다. */
+    /** 이름을 붙여 적어 둔 각주. 짧은 설명이나 웹 출처다. */
     val notes: Map<String, String> by lazy(LazyThreadSafetyMode.PUBLICATION) {
         val lines = content.body.split('\n')
         lines.zip(lines.kinds()).filter { it.second == LineKind.NOTE }.mapNotNull { noteIn(it.first) }.toMap()
+    }
+
+    /** 글에서 가리킨 각주의 이름과 내용. 처음 나온 차례가 곧 번호다. */
+    val footnotes: List<Pair<String, String>> by lazy(LazyThreadSafetyMode.PUBLICATION) {
+        val lines = content.body.split('\n')
+        val shown = content.info.map { it.value } + lines.zip(lines.kinds()).filter { it.second != LineKind.NOTE && it.second != LineKind.CODE }.map { it.first }
+        shown.flatMap { line -> NOTE.findAll(line).map { it.groupValues[1] } }.distinct().mapNotNull { name -> notes[name]?.let { name to it } }
     }
 
     internal val searchText: String by lazy(LazyThreadSafetyMode.PUBLICATION) { bodyText().lowercase() }

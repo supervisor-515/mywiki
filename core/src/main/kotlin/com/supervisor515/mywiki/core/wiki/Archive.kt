@@ -97,7 +97,7 @@ data class Archive(
         for (doc in wiki.documents) {
             val base = doc.title.replace(Regex("""[\\/:*?"<>|\p{Cntrl}]"""), "_").trim('.', ' ').ifEmpty { "문서" }
             val name = if (names.add(base.lowercase())) base else "$base (${doc.id})".also { names += it.lowercase() }
-            text("문서/$name.md", markdown(wiki, doc, dates))
+            text("문서/$name.md", markdown(doc))
         }
         text("내 메모.md", wiki.memos.joinToString("\n\n", "# 내 메모\n\n") { memo ->
             "## ${dates.full(memo.at)}\n\n${memo.text}" +
@@ -175,14 +175,15 @@ private class KeepOpen(output: OutputStream) : FilterOutputStream(output) {
     override fun close() = flush()
 }
 
-private fun markdown(wiki: Wiki, doc: Document, dates: Dates): String {
+/** 앱 없이 읽을 문서. 메모는 따로 담으므로 어느 메모에서 왔는지는 적지 않는다. */
+private fun markdown(doc: Document): String {
     val content = doc.content
     val blocks = ArrayList<String>()
     blocks += "# ${doc.title}"
     if (content.categories.isNotEmpty()) blocks += "분류: ${content.categories.joinToString(", ")}"
     if (content.info.isNotEmpty()) {
         blocks += "| 항목 | 내용 |\n| --- | --- |" +
-            content.info.joinToString("") { "\n| ${it.name} | ${it.value.replace("|", "\\|")} |" }
+            content.info.joinToString("") { "\n| ${it.name} | ${it.value.withoutRefs().replace("|", "\\|")} |" }
     }
     for (section in doc.sections) {
         if (section.level > 0) blocks += "${"#".repeat(section.level)} ${section.title}"
@@ -195,13 +196,10 @@ private fun markdown(wiki: Wiki, doc: Document, dates: Dates): String {
                 LineKind.QUOTE, LineKind.NOTE, LineKind.FOLD -> kind.name
                 else -> if (Regex("""^\s*([-*+]|\d{1,3}[.)])\s.*""").matches(line)) "list" else null
             }
-            val text = line.replace("](photo:", "](../사진/")
+            val text = (if (kind == LineKind.CODE) line else line.withoutRefs()).replace("](photo:", "](../사진/")
             if (group != null && group == before) blocks[blocks.lastIndex] += "\n$text" else blocks += text
             before = group
         }
-    }
-    blocks += doc.memoIds.mapNotNull(wiki.memoById::get).joinToString("\n") { memo ->
-        "[^${memo.id}]: ${dates.full(memo.at)}, ${memo.text.replace(Regex("""\s*\n\s*"""), " / ")}"
     }
     return blocks.joinToString("\n\n").trimEnd() + "\n"
 }

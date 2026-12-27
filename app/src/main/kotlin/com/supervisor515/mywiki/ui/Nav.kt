@@ -53,7 +53,7 @@ sealed interface Route {
 sealed interface Sheet {
     @Serializable data class MemoSource(val memoId: Long) : Sheet
     /** @property note 웹에서 온 내용의 출처 */
-    @Serializable data class WebSource(val note: String) : Sheet
+    @Serializable data class Footnote(val number: Int, val text: String) : Sheet
     @Serializable data class Research(val title: String) : Sheet
     @Serializable data class Peek(val title: String) : Sheet
     @Serializable data class More(val docId: Long) : Sheet

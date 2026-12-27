@@ -46,6 +46,7 @@ import com.supervisor515.mywiki.core.wiki.Editor
 import com.supervisor515.mywiki.core.wiki.MAX_DRAFT
 import com.supervisor515.mywiki.core.wiki.editable
 import com.supervisor515.mywiki.core.wiki.suggest
+import com.supervisor515.mywiki.core.wiki.withFootnote
 import com.supervisor515.mywiki.data.Draft
 
 @Composable
@@ -133,9 +134,10 @@ fun EditScreen(route: Route.Edit) {
                 TextAction("저장", enabled = changed) { model.saveEdit(doc.id) {} }
             }
         },
+        footnotes = doc.sections.filterIndexed { i, _ -> draft.section != null && i != draft.section }.joinToString("\n") { it.lines.joinToString("\n") },
         below = {
             Text(
-                "[[문서]]는 링크, **글**은 굵게, | 칸 | 칸 |은 표, [^1]은 각주예요." + if (draft.section == null) " ##로 시작하는 줄은 단락 제목이에요." else "",
+                "[[문서]]는 링크, **글**은 굵게, | 칸 | 칸 |은 표, [^주1]은 각주예요." + if (draft.section == null) " ##로 시작하는 줄은 단락 제목이에요." else "",
                 Modifier.screenPadding().padding(vertical = Space.x2), style = type.meta, color = colors.ink3,
             )
         },
@@ -152,7 +154,10 @@ fun EditScreen(route: Route.Edit) {
     }
 }
 
-/** 글 쓰는 칸과 그 아래 도구. [[를 치면 문서 이름을 추천한다. */
+/**
+ * 글 쓰는 칸과 그 아래 도구. [[를 치면 문서 이름을 추천한다.
+ * @param footnotes 각주를 넣을 수 있으면, 지금 고치지 않는 단락의 글. 거기서 쓴 이름은 피한다.
+ */
 @Composable
 private fun Editor(
     text: String,
@@ -162,6 +167,7 @@ private fun Editor(
     below: @Composable () -> Unit,
     tools: @Composable () -> Unit = {},
     onPhoto: (() -> Unit)? = null,
+    footnotes: String? = null,
 ) {
     val ui = ui
     val field = rememberDraftField(text, onChange)
@@ -203,6 +209,13 @@ private fun Editor(
             IconAction(R.drawable.ic_link, "문서 링크 넣기") { insert("[[") }
             IconAction(R.drawable.ic_list, "목록 넣기") {
                 insert(if (before.isEmpty() || before.endsWith('\n')) "- " else "\n- ")
+            }
+            if (footnotes != null) TextAction("각주", Modifier.semantics { contentDescription = "각주 넣기" }, color = colors.ink2, style = type.chip) {
+                val (text, cursor) = field.text.toString().withFootnote(field.selection.min, field.selection.max, footnotes)
+                field.edit {
+                    replace(0, length, text)
+                    placeCursorBeforeCharAt(cursor)
+                }
             }
             Spacer(Modifier.weight(1f))
             tools()

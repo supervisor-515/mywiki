@@ -79,7 +79,7 @@ fun SheetHost(defaultMode: TidyMode) {
             MessageBar(Modifier.padding(bottom = Space.x3))
             when (sheet) {
                 is Sheet.MemoSource -> MemoSheet(sheet.memoId)
-                is Sheet.WebSource -> SourceSheet(sheet.note)
+                is Sheet.Footnote -> FootnoteSheet(sheet.number, sheet.text)
                 is Sheet.Research -> ResearchSheet(sheet.title)
                 is Sheet.Peek -> PeekSheet(sheet.title)
                 is Sheet.More -> MoreSheet(sheet.docId)
@@ -124,10 +124,10 @@ private fun MemoSheet(memoId: Long) {
 }
 
 @Composable
-private fun SourceSheet(note: String) {
-    SheetTitle("웹에서 찾은 내용")
+private fun FootnoteSheet(number: Int, note: String) {
+    SheetTitle("각주 $number")
     WikiText(note, Modifier.screenPadding(), type.row)
-    Quiet("내가 시켰을 때 조사한 내용이에요. 그 뒤에 바뀌었을 수 있어요.")
+    if ("](http" in note) Quiet("내가 시켰을 때 조사한 내용이에요. 그 뒤에 바뀌었을 수 있어요.")
 }
 
 @Composable

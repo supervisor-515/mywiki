@@ -523,17 +523,23 @@ class WikiScreenTest {
         scrollTo(hasContentDescription("조리법 편집"))
         compose.onNodeWithContentDescription("조리법 편집").performClick()
         click("직접 고치기")
-        see("[^2]")
+        assertEquals(0, compose.onAllNodesWithText("[^2]", substring = true).fetchSemanticsNodes().size)
         shot("edit")
         compose.onNodeWithContentDescription("글").performTextReplacement("50분간 끓인다.")
+        compose.onNodeWithContentDescription("각주 넣기").performClick()
+        see("[^주1]: ")
+        compose.onNodeWithContentDescription("글").performTextInput("뚜껑을 덮은 시간이다.")
         compose.waitForIdle()
         compose.onNodeWithContentDescription("닫기").performClick()
         see("고친 내용을 버릴까요?")
         click("계속 고치기")
         click("저장")
         until { nav.top.route is Route.Doc }
-        assertEquals(listOf("50분간 끓인다.[^13]"), wiki.byId.getValue(1).sections[1].lines)
+        assertEquals(listOf("50분간 끓인다.[^주1][^13]", "[^주1]: 뚜껑을 덮은 시간이다."), wiki.byId.getValue(1).sections[1].lines)
         assertEquals("50분간 끓인다.", wiki.memos.first().text)
+        scrollTo(hasText("각주"))
+        see("[1]")
+        see("뚜껑을 덮은 시간이다.")
     }
 
     @Test fun deleteAndRevive() {

@@ -176,10 +176,81 @@ internal fun revise(
 
 // ── 직접 고치기 ──
 
-/** 고칠 때 보여 줄 글. 각주는 화면과 같은 번호로 바꿔 보여 준다. [section]이 null이면 문서 전체 */
+/** 고칠 때 보여 줄 글. 메모 표시는 빼고 보여 준다. [section]이 null이면 문서 전체 */
 fun Document.editable(section: Int?): String {
     val text = if (section == null) content.body else sections[section].lines.joinToString("\n").trim('\n')
-    return REF.replace(text) { "[^${memoIds.indexOf(it.groupValues[1].toLong()) + 1}]" }
+    return text.withoutRefs()
+}
+
+internal fun String.withoutRefs() = REF.replace(this, "")
+
+/** 사람이 적은 [^1]이 메모 번호와 섞이지 않게 이름을 바꾼다. 설명을 적지 않은 것은 뺀다. [taken]은 이미 쓰는 이름 */
+private fun named(lines: List<String>, taken: Set<String>): List<String> {
+    val kinds = lines.kinds()
+    val used = (taken + lines.flatMap { line -> NOTE.findAll(line).map { it.groupValues[1] } }).toMutableSet()
+    val names = lines.filterIndexed { i, _ -> kinds[i] != LineKind.CODE }.mapNotNull { DEFINED.find(it)?.groupValues?.get(1) }.distinct()
+        .associateWith { number -> generateSequence(number.toLong()) { it + 1 }.map { "주$it" }.first(used::add) }
+    return lines.mapIndexed { i, line ->
+        if (kinds[i] == LineKind.CODE) line else REF.replace(line) { match -> names[match.groupValues[1]]?.let { "[^$it]" }.orEmpty() }
+    }
+}
+
+private val DEFINED = Regex("""^\[\^(\d{1,9})\]:""")
+
+/**
+ * [from]..[to]에 각주 표시를 넣고, 그 단락 끝에 설명을 적을 줄을 만든다.
+ * @param others 같은 문서의 다른 단락. 거기서 쓴 이름은 피한다.
+ * @return 새 글과, 설명을 적기 시작할 자리
+ */
+fun String.withFootnote(from: Int, to: Int, others: String): Pair<String, Int> {
+    val name = generateSequence(1) { it + 1 }.map { "주$it" }.first { "[^$it]" !in this && "[^$it]" !in others }
+    val text = replaceRange(from, to, "[^$name]")
+    // 문서 전체를 고치는 중이면 다음 단락의 제목 앞이 이 단락의 끝이다.
+    val lines = text.split('\n')
+    val kinds = lines.kinds()
+    val here = text.take(from).count { it == '\n' }
+    val next = (here + 1 until lines.size).firstOrNull { kinds[it] == LineKind.HEADING } ?: lines.size
+    val head = lines.take(next).joinToString("\n").trimEnd('\n') + "\n[^$name]: "
+    return head + lines.drop(next).joinToString("") { "\n" + it } to head.length
+}
+
+/** 화면에서 뺐던 메모 표시를 고친 글에 되돌려 놓는다. 고친 문장은 가장 비슷한 옛 문장의 것을 잇는다. */
+private class Marks(old: List<String>, typed: List<String>) {
+    private val lines = old.filter { REF.containsMatchIn(it) }.groupByTo(HashMap()) { it.withoutRefs().trimEnd() }
+    private val refs = HashMap<String, String>()
+    private val gone: List<Pair<Set<String>, String>>
+
+    init {
+        val kept = typed.flatMap(::sentences).mapTo(HashSet(), ::fact)
+        val left = ArrayList<Pair<Set<String>, String>>()
+        for (sentence in old.flatMap(::sentences)) {
+            val own = REF.findAll(sentence).joinToString("") { it.value }.ifEmpty { continue }
+            val fact = fact(sentence)
+            refs.putIfAbsent(fact, own)
+            if (fact !in kept) left += pairs(fact) to own
+        }
+        gone = left
+    }
+
+    /** 고치지 않은 줄이면 원래 줄 */
+    fun line(typed: String): String? = lines[typed.trimEnd()]?.removeFirstOrNull()
+
+    fun of(fact: String): String = refs[fact].orEmpty()
+
+    fun near(fact: String): String {
+        val own = pairs(fact)
+        return gone.map { (old, refs) -> old.count(own::contains) * 2.0 / (old.size + own.size).coerceAtLeast(1) to refs }
+            .maxByOrNull { it.first }?.takeIf { it.first >= 0.4 }?.second.orEmpty()
+    }
+
+    private fun pairs(text: String) = text.filterNot(Char::isWhitespace).windowed(2).toSet()
+}
+
+/** 문장 끝에, 표의 줄이면 마지막 칸 끝에 [refs]를 붙인다. */
+private fun marked(sentence: String, refs: String, row: Boolean): String {
+    if (refs.isEmpty()) return sentence
+    val end = sentence.trimEnd()
+    return if (row) end.removeSuffix("|").trimEnd() + "$refs |" else end + refs + sentence.substring(end.length)
 }
 
 /**
@@ -195,19 +266,20 @@ fun Wiki.edit(docId: Long, rev: Int, section: Int?, text: String, now: Long): Ch
     val known = doc.sections.flatMap { it.lines }.flatMap(::sentences).mapTo(HashSet(), ::fact)
     val memoId = (memoById.keys.maxOrNull() ?: 0) + 1
     val written = ArrayList<String>()
-    val typed = text.replace("\r\n", "\n").split('\n')
+    val before = if (section == null) doc.content.body.split('\n') else doc.sections[section].lines
+    val elsewhere = doc.sections.filterIndexed { i, _ -> section != null && i != section }.flatMap { it.lines }
+    val typed = named(text.replace("\r\n", "\n").split('\n'), elsewhere.flatMapTo(HashSet()) { line -> NOTE.findAll(line).map { it.groupValues[1] } })
+    val marks = Marks(before, typed)
     val lines = typed.zip(typed.kinds()).map { (line, kind) ->
-        val restored = REF.replace(line) { match ->
-            match.groupValues[1].toLongOrNull()?.let { doc.memoIds.getOrNull((it - 1).toInt()) }?.let { "[^$it]" }.orEmpty()
-        }.trimEnd()
-        if (kind != LineKind.PROSE && kind != LineKind.QUOTE && kind != LineKind.ROW) return@map restored
-        sentences(restored).joinToString("") { sentence ->
+        marks.line(line)?.let { return@map it }
+        if (kind != LineKind.PROSE && kind != LineKind.QUOTE && kind != LineKind.ROW) return@map line.trimEnd()
+        val row = kind == LineKind.ROW
+        sentences(line.trimEnd()).joinToString("") { sentence ->
             val fact = fact(sentence)
-            if (fact.isEmpty() || fact in known || isJoke(sentence) || onlyLinks(sentence)) return@joinToString sentence
+            if (fact.isEmpty()) return@joinToString sentence
+            if (fact in known || isJoke(sentence) || onlyLinks(sentence)) return@joinToString marked(sentence, marks.of(fact), row)
             written += fact
-            val end = sentence.trimEnd()
-            if (kind == LineKind.ROW) return@joinToString end.removeSuffix("|").trimEnd() + "[^$memoId] |"
-            "$end[^$memoId]" + sentence.substring(end.length)
+            marked(sentence, marks.near(fact) + "[^$memoId]", row)
         }
     }
     val body = if (section == null) {

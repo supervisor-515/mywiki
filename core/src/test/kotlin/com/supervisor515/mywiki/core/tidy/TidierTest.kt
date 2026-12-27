@@ -398,12 +398,12 @@ class TidierTest {
         fun edit(at: Int, text: (String) -> String): Pair<Wiki, Change> = wiki to wiki.edit(900, wiki.byId.getValue(900).rev, at, text(wiki.byId.getValue(900).editable(at)), now)!!
         val last = doc.sections.lastIndex
         // 지우기만 했거나 오타만 고쳤으면 AI를 부르지 않는다.
-        edit(last) { it.replace("값이 비싸다.[^1]\n", "") }.let { (old, change) -> assertNull(old.afterEdit(change)) }
+        edit(last) { it.replace("값이 비싸다.\n", "") }.let { (old, change) -> assertNull(old.afterEdit(change)) }
         edit(last) { it.replace("조용해서", "조용하여") }.let { (old, change) -> assertNull(old.afterEdit(change)) }
         // 숫자가 바뀌면 오타가 아니다.
         edit(last) { it.replace("12kg", "13kg") }.let { (old, change) -> assertTrue(old.afterEdit(change) != null) }
 
-        val (old, change) = edit(last) { it.replace("값이 비싸다.[^1]", "값 내림 이제 살만함") }
+        val (old, change) = edit(last) { it.replace("값이 비싸다.", "값 내림 이제 살만함") }
         val task = old.afterEdit(change)!!
         assertEquals("값이 비싸다.[^1]", task.removed)
         apply(change)

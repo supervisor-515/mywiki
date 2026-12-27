@@ -39,7 +39,7 @@ import com.supervisor515.mywiki.core.wiki.plain
 import com.supervisor515.mywiki.core.wiki.sentences
 
 private const val TITLE = "title"
-private const val MEMO = "memo"
+private const val NOTE = "note"
 private const val WEB = "web"
 
 /**
@@ -59,6 +59,7 @@ fun WikiText(
     val ui by rememberUpdatedState(ui)
     val c = colors
     val wiki = ui.wiki
+    val notes = doc?.footnotes.orEmpty()
     val uris = rememberUpdatedState(LocalUriHandler.current)
     val annotated = remember(text, doc, marked, c, wiki, style) {
         buildAnnotatedString {
@@ -74,14 +75,11 @@ fun WikiText(
                         val weight = if (span.bold) FontWeight.Bold else null
                         val slant = if (span.italic) FontStyle.Italic else null
                         when {
-                            ref != null -> doc?.memoIds?.indexOf(ref)?.takeIf { it >= 0 }?.let { index ->
-                                withLink(clickable(MEMO, ref.toString(), small) { ui.nav.open(Sheet.MemoSource(ref)) }) {
+                            // 어느 메모에서 왔는지는 화면에 적지 않는다.
+                            ref != null -> {}
+                            span.note != null -> notes.indexOfFirst { it.first == span.note }.takeIf { it >= 0 }?.let { index ->
+                                withLink(clickable(NOTE, span.note.orEmpty(), small) { ui.nav.open(Sheet.Footnote(index + 1, notes[index].second)) }) {
                                     append("[${index + 1}]")
-                                }
-                            }
-                            span.note != null -> doc?.notes?.keys?.indexOf(span.note)?.takeIf { it >= 0 }?.let { index ->
-                                withLink(clickable(MEMO, span.note.orEmpty(), small) { ui.nav.open(Sheet.WebSource(doc.notes.getValue(span.note!!))) }) {
-                                    append("[${doc.memoIds.size + index + 1}]")
                                 }
                             }
                             url != null -> withLink(clickable(WEB, url, SpanStyle(c.accent, fontWeight = weight, textDecoration = TextDecoration.Underline)) { uris.value.openUri(url) }) {
@@ -153,7 +151,7 @@ private fun TextLayoutResult.linkNear(text: AnnotatedString, at: Offset, slop: F
     var distance = slop
     for (range in text.getLinkAnnotations(0, text.length)) {
         val link = range.item as? LinkAnnotation.Clickable ?: continue
-        val reach = if (link.tag.startsWith(MEMO)) slop else 0f
+        val reach = if (link.tag.startsWith(NOTE)) slop else 0f
         for (offset in range.start until range.end) {
             val box = getBoundingBox(offset)
             val dx = maxOf(box.left - at.x, at.x - box.right, 0f)

@@ -65,14 +65,45 @@ class EditsTest {
         desk.write("김치찌개", "묵은지를 넣는다. 40분 끓인다.")
         desk.write("김치찌개", "[[묵은지]]")
         val doc = desk.doc("김치찌개")
-        assertEquals("묵은지를 넣는다. 40분 끓인다.[^1]", doc.editable(0))
-        desk.apply(desk.wiki.edit(doc.id, doc.rev, 0, "묵은지를 넣는다. 50분 끓인다.[^1] ~~오래도 끓인다~~\n[[앞다리살]] · [[쌀뜨물]]", desk.now))
+        assertEquals("묵은지를 넣는다. 40분 끓인다.", doc.editable(0))
+        desk.apply(desk.wiki.edit(doc.id, doc.rev, 0, "묵은지를 넣는다. 50분 끓인다. ~~오래도 끓인다~~\n[[앞다리살]] · [[쌀뜨물]]", desk.now))
         assertEquals(
             "묵은지를 넣는다. 50분 끓인다.[^1][^3] ~~오래도 끓인다~~\n[[앞다리살]] · [[쌀뜨물]]",
             desk.doc("김치찌개").sections[0].lines.joinToString("\n"),
         )
         assertEquals("50분 끓인다.", desk.wiki.memos.first().text)
         assertEquals("‘개요’ 단락 고침", desk.revisions.values.last().summary)
+    }
+
+    @Test fun `숨긴 메모 표시는 고친 뒤에도 남는다`() {
+        val body = "## 표\n| 날 | 값 |\n|---|---|\n| 1일 | 600m[^1] |\n| 2일 | 700m[^2] |\n같은 줄이다.[^1]\n같은 줄이다.[^2]\n[^1]마지막 문장[^주1]이다.[^1] 뒤 문장이다.[^2]\n[^주1]: 설명"
+        repeat(2) { desk.memo("메모 $it") }
+        desk.apply(desk.wiki.create("기록", Editor.AI, "", Content(body = body), desk.now))
+        val doc = desk.doc("기록")
+        for (section in listOf(null, 0)) assertTrue(!Regex("""\[\^\d""").containsMatchIn(doc.editable(section)))
+        fun edit(section: Int?, change: (String) -> String) = (desk.wiki + desk.wiki.edit(doc.id, doc.rev, section, change(doc.editable(section)), desk.now)!!).find("기록")!!.content.body
+
+        // 표의 한 칸을 고치면 옛 메모와 새 메모가 함께 남고, 나머지는 글자 하나 바뀌지 않는다.
+        for (section in listOf(null, 0)) assertEquals(body.replace("700m[^2]", "750m[^2][^3]"), edit(section) { it.replace("700m", "750m") })
+        // 줄을 옮기거나 지워도 저마다의 표시를 따라간다.
+        val moved = edit(0) { text -> text.split('\n').let { it.filterNot { line -> "2일" in line || "1일" in line } + "| 1일 | 600m |" }.joinToString("\n") }
+        assertTrue(moved.endsWith("| 1일 | 600m[^1] |") && "같은 줄이다.[^1]\n같은 줄이다.[^2]\n" in moved && "700m" !in moved)
+        // 한 문장만 고치면 그 줄의 다른 문장은 원래 표시를 지킨다.
+        assertTrue("뒤 문장이 아니다.[^2][^3]" in edit(0) { it.replace("뒤 문장이다", "뒤 문장이 아니다") })
+        assertEquals(listOf("주1" to "설명"), doc.footnotes)
+    }
+
+    @Test fun `손으로 쓴 각주는 메모 번호와 섞이지 않는다`() {
+        desk.write("커피", "산미가 좋다.")
+        val doc = desk.doc("커피")
+        desk.apply(desk.wiki.edit(doc.id, doc.rev, 0, "산미[^1]가 좋다.[^2] 고소하다[^주1].\n[^1]: 신맛이다.\n[^주1]: 견과 맛이다.", desk.now))
+        val now = desk.doc("커피")
+        assertEquals(listOf("주2" to "신맛이다.", "주1" to "견과 맛이다."), now.footnotes)
+        assertTrue("[^2]가" !in now.content.body && now.content.body.lines().any { it == "[^주2]: 신맛이다." })
+        // 버튼은 쓰지 않는 이름을 고르고, 같은 단락의 끝에 설명 줄을 만든다.
+        val (text, at) = "가나\n## 다음\n글[^주1]".withFootnote(1, 1, "[^주2]")
+        assertEquals("가[^주3]나\n[^주3]: \n## 다음\n글[^주1]", text)
+        assertEquals("\n## 다음", text.substring(at).take(6))
     }
 
     @Test fun `고친 것이 없으면 판을 만들지 않고, 그 사이 바뀌었으면 거절한다`() {
@@ -221,23 +252,21 @@ class EditsTest {
 
             ## 개요
 
-            공연 봄[^1]
+            공연 봄
 
-            둘째 줄[^1]
+            둘째 줄
 
             ## 새로 보탠 내용
 
-            - 사진[^3]
+            - 사진
 
             ![사진](../사진/p.jpg)
 
             ![사진](../사진/none.jpg)
-
-            [^1]: 2001년 9월 9일 10:46, 공연 봄 / 둘째 줄
-            [^3]: 2001년 9월 9일 10:50, 사진
             """.trimIndent() + "\n",
             files.getValue("문서/AC_DC.md").decodeToString(),
         )
+        assertTrue("공연 봄\n둘째 줄" in files.getValue("내 메모.md").decodeToString())
     }
 
     private fun manifestOf(archive: Archive) = unzip(archive) { null }.getValue("manifest.json").decodeToString()

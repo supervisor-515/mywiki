@@ -7,7 +7,7 @@ package com.supervisor515.mywiki.core.wiki
  *   - 목록   1. 번호 목록   - [ ] 할 일   > 안내문   | 표 |   ``` 그대로 보이는 글 ```
  *   <details><summary>제목</summary> 접어 두는 글 </details>
  *   [[문서]]  [[문서|보이는 글]]  [글](https://…)  **굵게**  *기울임*  `코드`  ~~취소선~~
- *   [^12] (12번 메모가 근거)   [^이름] (아래에 적은 출처)   [^이름]: 출처
+ *   [^12] (12번 메모에서 옴. 화면에는 보이지 않는다)   [^이름] (각주)   [^이름]: 각주의 내용
  *   ![사진](photo:파일이름)  (한 줄에 하나)
  */
 internal val LINK = Regex("""\[\[([^\[\]|\n]+)(?:\|([^\[\]\n]*))?\]\]""")
@@ -250,7 +250,7 @@ fun Content.units(): List<String> = buildList {
             LineKind.PHOTO -> add("사진")
             LineKind.CODE -> add(line)
             LineKind.HEADING, LineKind.ROW, LineKind.FOLD -> plainLine(line).takeIf { it.isNotEmpty() }?.let(::add)
-            LineKind.NOTE -> add("출처: " + plain(noteIn(line)!!.second))
+            LineKind.NOTE -> add("각주: " + plain(noteIn(line)!!.second))
             LineKind.PROSE, LineKind.QUOTE -> sentences(content(line)).mapNotNullTo(this) { s -> plain(s).trim().ifEmpty { null } }
         }
     }

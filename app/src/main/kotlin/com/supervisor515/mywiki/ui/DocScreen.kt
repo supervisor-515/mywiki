@@ -295,22 +295,12 @@ private fun DocFoot(doc: Document, old: Boolean) {
     val ui = ui
     val wiki = ui.wiki
     Column {
-        if (doc.memoIds.isNotEmpty() || doc.notes.isNotEmpty()) Column(Modifier.screenPadding().padding(top = 26.dp)) {
+        if (doc.footnotes.isNotEmpty()) Column(Modifier.screenPadding().padding(top = 26.dp)) {
             Line()
             Text("각주", Modifier.padding(top = Space.x3).semantics { heading() }, style = type.support.copy(fontWeight = FontWeight.Bold), color = colors.ink)
-            doc.memoIds.forEachIndexed { i, id ->
-                val memo = wiki.memoById[id] ?: return@forEachIndexed
-                Row(
-                    Modifier.fillMaxWidth().clickable(role = Role.Button) { ui.nav.open(Sheet.MemoSource(id)) }.heightIn(min = 36.dp),
-                    horizontalArrangement = Arrangement.spacedBy(5.dp), verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text("[${i + 1}]", style = type.meta, color = colors.accent)
-                    Text("내 메모, ${ui.dates.day(memo.at)}", style = type.support, color = colors.ink2)
-                }
-            }
-            doc.notes.values.forEachIndexed { i, note ->
+            doc.footnotes.forEachIndexed { i, (_, note) ->
                 Row(Modifier.padding(vertical = 6.dp), horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-                    Text("[${doc.memoIds.size + i + 1}]", style = type.meta, color = colors.accent)
+                    Text("[${i + 1}]", style = type.meta, color = colors.accent)
                     WikiText(note, style = type.support, color = colors.ink2)
                 }
             }
