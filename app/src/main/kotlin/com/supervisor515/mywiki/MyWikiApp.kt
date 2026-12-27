@@ -114,7 +114,7 @@ class AppContainer(app: Application) {
                 val wiki = model.wiki.value ?: return@collect
                 val job = model.jobs.value[memoId] ?: return@collect
                 val news = job.news(wiki, model.jobs.value) ?: return@collect
-                if (!visible && prefs.tidy.value.notify) notice.show(if (job.task.docId != null) TidyNotice.ORGANIZED else memoId, news)
+                if (!visible && prefs.tidy.value.notify) notice.show(if (job.task.organize) TidyNotice.ORGANIZED else memoId, news)
             }
         }
     }

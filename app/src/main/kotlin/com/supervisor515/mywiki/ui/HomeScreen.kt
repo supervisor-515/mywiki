@@ -52,7 +52,8 @@ fun HomeScreen(connected: Boolean, hint: @Composable () -> Unit = {}) {
     val drafts by ui.model.drafts.collectAsStateWithLifecycle()
     val draft = drafts?.get(Draft.NEW)?.takeUnless { it.isBlank }
     val jobs by ui.model.jobs.collectAsStateWithLifecycle()
-    val page = remember(wiki, ui.dates.today) { wiki.frontPage(ui.dates.today, ZoneId.systemDefault()) }
+    val orders = jobs.orders()
+    val page = remember(wiki, ui.dates.today, orders) { wiki.frontPage(ui.dates.today, ZoneId.systemDefault(), orders) }
     val recent = rememberRecent(Editor.entries, 4)
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 96.dp)) {
         item {

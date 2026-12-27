@@ -121,7 +121,7 @@ class Tidying(
     /** 새 메모가 먼저다. 문서를 다시 짜는 일은 하위 문서부터 해서, 묶는 문서가 정리된 것을 보게 한다. */
     private fun next(): TidyJob? {
         val queued = store.jobs.value.values.filter { it.state == TidyJob.State.QUEUED }
-        queued.filter { it.task.docId == null }.minByOrNull { it.task.memoId }?.let { return it }
+        queued.filter { !it.task.organize }.minByOrNull { it.task.memoId }?.let { return it }
         val parents = store.wiki.value!!.documents.mapNotNullTo(HashSet()) { it.parentId }
         return queued.minWithOrNull(compareBy({ it.task.docId in parents }, { it.task.docId }))
     }

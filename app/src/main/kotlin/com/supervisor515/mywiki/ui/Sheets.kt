@@ -161,6 +161,7 @@ private fun MoreSheet(docId: Long) {
     val ui = ui
     val nav = ui.nav
     val doc = ui.wiki.byId[docId] ?: return
+    val orders = ui.model.jobs.collectAsStateWithLifecycle().value.orders()
     SheetTitle(doc.title)
     ListRow("문서 고치기", sub = "단락을 더하거나 순서를 바꿔요") {
         ui.model.startEditing(docId, null)
@@ -172,7 +173,7 @@ private fun MoreSheet(docId: Long) {
         ui.model.organize(listOf(docId))
         nav.open(Route.Organize)
     }
-    ListRow("원본 메모 보기", sub = "메모 ${doc.memoIds.size}개") { nav.open(Route.Memos(docId)) }
+    ListRow("원본 메모 보기", sub = "메모 ${doc.memoIds.count { it !in orders }}개") { nav.open(Route.Memos(docId)) }
     ListRow("분류 고치기") { nav.open(Sheet.Categories(docId)) }
     ListRow("제목 바꾸기") { nav.open(Sheet.Rename(docId)) }
     ListRow("이 문서를 가리키는 문서") { nav.open(Sheet.Backlinks(docId)) }

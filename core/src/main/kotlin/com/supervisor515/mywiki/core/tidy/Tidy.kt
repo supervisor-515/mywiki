@@ -2,6 +2,7 @@ package com.supervisor515.mywiki.core.tidy
 
 import com.supervisor515.mywiki.core.github.Want
 import com.supervisor515.mywiki.core.wiki.Change
+import com.supervisor515.mywiki.core.wiki.Document
 import com.supervisor515.mywiki.core.wiki.Revision
 import com.supervisor515.mywiki.core.wiki.Undo
 import com.supervisor515.mywiki.core.wiki.Wiki
@@ -37,7 +38,7 @@ enum class TidyMode {
  * @property research 메모에 적힌 것을 웹에서 찾아 [target] 문서를 채운다. 사용자가 시켰을 때만 쓴다.
  * @property section [TidyMode.REQUEST]에서 고칠 단락의 "번호 제목". [WHOLE]이면 문서 전체, null이면 말한 곳을 찾는다.
  * @property removed [TidyMode.EDIT]에서 사용자가 지운 글
- * @property docId 메모 없이 이 문서 하나를 위키의 형식으로 다시 짠다. 이때 [memoId]는 문서 번호의 음수다.
+ * @property docId 메모가 없는 일이면 그 문서. 위키의 형식으로 다시 짜거나([organize]), 지운 글 때문에 틀려진 곳을 맞춘다([erased]).
  */
 @Serializable
 data class TidyTask(
@@ -46,10 +47,17 @@ data class TidyTask(
 ) {
     val request get() = mode == TidyMode.REQUEST
     val edit get() = mode == TidyMode.EDIT
+    val organize get() = docId != null && !edit
 
     companion object {
         const val WHOLE = "*"
+        private const val ERASED = 1L shl 40
+
         fun organize(docId: Long) = TidyTask(-docId, TidyMode.AUTO, docId = docId)
+        fun erased(doc: Document, text: String) = TidyTask(-doc.id - ERASED, TidyMode.EDIT, doc.title, docId = doc.id, removed = text)
+
+        /** 메모가 없는 일의 번호에서 문서를 알아낸다. */
+        fun docOf(memoId: Long): Long? = if (memoId >= 0) null else if (memoId < -ERASED) -memoId - ERASED else -memoId
     }
 }
 

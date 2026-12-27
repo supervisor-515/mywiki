@@ -140,9 +140,9 @@ private fun TidyNews() {
         val model = ui.value.model
         model.tidying.finished.collect { memoId ->
             val job = model.jobs.value[memoId] ?: return@collect
-            val here = if (job.task.docId != null) Route.Organize else Route.Saved(memoId)
+            val here = resultRoute(memoId)
             val news = job.news(model.wiki.value ?: return@collect, model.jobs.value) ?: return@collect
-            if (ui.value.nav.top.route != here) model.message.value = Message(news, result = memoId)
+            if (here is Route.Doc || ui.value.nav.top.route != here) model.message.value = Message(news, result = memoId)
         }
     }
 }
@@ -266,7 +266,7 @@ fun MessageBar(modifier: Modifier = Modifier) {
         message.undo?.let { TextAction(message.undoLabel, color = colors.bg, style = type.item) { model.undo(message) } }
         message.result?.let { id -> TextAction("보기", color = colors.bg, style = type.item) {
             model.message.value = null
-            nav.open(if (id < 0) Route.Organize else Route.Saved(id))
+            nav.open(resultRoute(id))
         } }
     }
 }

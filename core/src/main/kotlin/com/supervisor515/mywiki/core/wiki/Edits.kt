@@ -56,10 +56,9 @@ fun Wiki.place(memo: Memo, title: String, now: Long, by: Editor = Editor.ME): Ch
 internal fun Wiki.place(memo: Memo, title: String, now: Long, by: Editor, categories: List<String>): Change {
     val name = cleanTitle(title)
     if (name.isEmpty()) throw EditRefused(EditRefused.Reason.TITLE_EMPTY)
-    val photos = memo.photos.map { "![사진](photo:$it)" }
     val doc = find(name)
     val whole = if (isDocument(memo.text)) readDocument(memo.text, memo.id) else null
-    val lines = memo.text.split('\n').filter { it.isNotBlank() }.map { asWritten(it) + "[^${memo.id}]" } + photos
+    val lines = memo.linesAsWritten()
     val change = if (whole != null) {
         val content = merged(doc, whole, memo.photos).let { if (it.categories.isEmpty()) it.copy(categories = categories) else it }
         val made = if (doc == null) create(name, by, "문서를 새로 만듦", content, now) else revise(doc, by, "올린 글을 옮김", content, now)
@@ -67,10 +66,7 @@ internal fun Wiki.place(memo: Memo, title: String, now: Long, by: Editor, catego
     } else if (doc == null) {
         create(name, by, "문서를 새로 만듦", Content(body = "## 개요\n" + lines.joinToString("\n")), now)
     } else {
-        val body = lines.fold(doc.content.body) { body, line ->
-            addTo(body, APPENDED, if (photoIn(line) != null) line else "- " + line.removePrefix("- "))
-        }
-        revise(doc, by, "새 메모 추가", doc.content.copy(body = body), now)
+        revise(doc, by, "새 메모 추가", doc.content.copy(body = appended(doc.content.body, memo)), now)
     }
     return change.copy(
         memos = listOf(memo.copy(waiting = false)),
@@ -78,15 +74,68 @@ internal fun Wiki.place(memo: Memo, title: String, now: Long, by: Editor, catego
     )
 }
 
-/** 올린 글로만 만든 문서면 새로 올린 글로 바꾸고, 다른 내용이 있는 문서면 뒤에 붙인다. */
+private fun Memo.linesAsWritten() = text.split('\n').filter { it.isNotBlank() }.map { asWritten(it) + "[^$id]" } + photos.map { "![사진](photo:$it)" }
+
+/** ‘새로 보탠 내용’ 단락에 메모를 쓴 그대로 붙인 글 */
+internal fun appended(body: String, memo: Memo): String = memo.linesAsWritten().fold(body) { all, line ->
+    if (photoIn(line) != null && line in all) all else addTo(all, APPENDED, if (photoIn(line) != null) line else "- " + line.removePrefix("- "))
+}
+
+/**
+ * 올린 글을 문서에 넣는다. 같은 글을 고쳐서 다시 올린 것이면 새 글로 바꾸고, 그 사이 메모로 보탠 줄만 남긴다.
+ * 올린 적이 없는 문서면 뒤에 붙인다.
+ */
 internal fun Wiki.merged(doc: Document?, whole: Imported, photos: List<String>): Content {
-    val replace = doc == null || doc.memoIds.isNotEmpty() && doc.memoIds.all { id -> memoById[id]?.let { isDocument(it.text) } == true }
-    val body = listOfNotNull(doc?.content?.body.takeUnless { replace }, whole.body) + photos.map { "![사진](photo:$it)" }
+    val pictures = photos.map { "![사진](photo:$it)" }
+    val uploaded = { id: Long -> memoById[id]?.let { isDocument(it.text) } == true }
+    val again = doc != null && doc.memoIds.any(uploaded)
+    val body = if (doc == null) whole.body else if (again) renewed(doc, whole.body) { id -> !uploaded(id) } else doc.content.body + "\n" + whole.body
+    val old = doc?.content?.info.orEmpty()
     return Content(
         categories = doc?.content?.categories.orEmpty(),
-        info = if (replace) whole.info else doc.content.info.ifEmpty { whole.info },
-        body = body.joinToString("\n"),
+        // 이름이 같은 줄은 새 값으로 바꾼다.
+        info = old.map { row -> whole.info.find { it.name == row.name } ?: row } + whole.info.filter { row -> old.none { it.name == row.name } },
+        body = (listOf(body) + pictures).joinToString("\n"),
     )
+}
+
+/** 다시 올린 [text]에, 옛 문서에서 [mine]인 메모로 보탠 줄을 제목이 같은 단락마다 옮겨 담는다. */
+private fun renewed(doc: Document, text: String, mine: (Long) -> Boolean): String {
+    fun refs(line: String) = REF.findAll(line).map { it.groupValues[1].toLong() }
+    val fresh = parseSections(text).toMutableList()
+    val have = fresh.flatMap { it.lines }.mapTo(HashSet()) { it.withoutRefs().trim() }
+    for (section in doc.sections) {
+        val kinds = section.lines.kinds()
+        // 메모와 함께 넣은 사진은 바로 앞줄에 딸린 것이다.
+        val kept = section.lines.indices.filter { i ->
+            section.lines[i].withoutRefs().trim() !in have && (refs(section.lines[i]).any(mine) || kinds[i] == LineKind.PHOTO)
+        }
+        if (kept.isEmpty()) continue
+        val at = fresh.indexOfFirst { it.title == section.title && it.level > 0 == section.level > 0 }
+        if (at < 0) {
+            val table = kept.firstOrNull { kinds[it] == LineKind.ROW }?.let { row -> (row downTo 1).firstOrNull { kinds[it] == LineKind.DIVIDER } }
+            val lines = (kept + listOfNotNull(table?.minus(1), table)).distinct().sorted().map(section.lines::get)
+            fresh += section.copy(lines = lines)
+            continue
+        }
+        for (i in kept) {
+            val lines = fresh[at].lines
+            val line = section.lines[i]
+            val width = cells(line).size
+            val row = if (kinds[i] == LineKind.ROW) lines.indices.lastOrNull { isRow(lines[it]) && cells(lines[it]).size == width } else null
+            fresh[at] = fresh[at].copy(
+                lines = when {
+                    row != null -> lines.take(row + 1) + line + lines.drop(row + 1)
+                    kinds[i] == LineKind.ROW -> lines.dropLastWhile(String::isBlank) + ("- " + cells(line).filter(String::isNotBlank).joinToString(", "))
+                    else -> lines.dropLastWhile(String::isBlank) + line
+                },
+            )
+        }
+    }
+    // 옮겨 담은 줄이 가리키는 각주의 설명도 함께 옮긴다.
+    val body = fresh.toBody()
+    val notes = doc.notes.filterKeys { "[^$it]" in body && "[^$it]:" !in body }.map { "[^${it.key}]: ${it.value}" }
+    return (listOf(body) + notes).joinToString("\n")
 }
 
 /** 상위 문서와 다른 이름을 잇는다. 이미 쓰는 이름이나 돌고 도는 상위 문서는 받아들이지 않는다. */
@@ -247,7 +296,7 @@ private class Marks(old: List<String>, typed: List<String>) {
 }
 
 /** 문장 끝에, 표의 줄이면 마지막 칸 끝에 [refs]를 붙인다. */
-private fun marked(sentence: String, refs: String, row: Boolean): String {
+internal fun marked(sentence: String, refs: String, row: Boolean): String {
     if (refs.isEmpty()) return sentence
     val end = sentence.trimEnd()
     return if (row) end.removeSuffix("|").trimEnd() + "$refs |" else end + refs + sentence.substring(end.length)

@@ -33,6 +33,7 @@ import com.supervisor515.mywiki.ui.Actions
 import com.supervisor515.mywiki.ui.MainScreen
 import com.supervisor515.mywiki.ui.Navigator
 import com.supervisor515.mywiki.ui.Route
+import com.supervisor515.mywiki.ui.resultRoute
 import com.supervisor515.mywiki.ui.WikiTheme
 import java.time.LocalDate
 import kotlinx.coroutines.launch
@@ -136,7 +137,7 @@ class MainActivity : ComponentActivity() {
                 openResult.value?.let { memoId ->
                     LaunchedEffect(memoId) {
                         openResult.value = null
-                        navigator.open(if (memoId < 0) Route.Organize else Route.Saved(memoId))
+                        navigator.open(resultRoute(memoId))
                     }
                 }
                 MainScreen(

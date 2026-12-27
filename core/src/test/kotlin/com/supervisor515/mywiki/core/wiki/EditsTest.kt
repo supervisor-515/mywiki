@@ -106,6 +106,28 @@ class EditsTest {
         assertEquals("\n## 다음", text.substring(at).take(6))
     }
 
+    @Test fun `고쳐서 다시 올린 문서는 새 글로 바뀌고 메모로 보탠 것만 남는다`() {
+        fun file(price: String, more: String = "") = "# 공유기\n| 항목 | 내용 |\n|---|---|\n| 가격 | $price |\n## 개요\n$price 짜리다.\n## 기록\n| 날 | 속도 |\n|---|---|\n| 1일 | 90Mbps |$more\n## 옛 단락\n지울 글이다."
+        desk.write("공유기", file("7만 원"))
+        assertEquals(listOf(InfoRow("가격", "7만 원")), desk.doc("공유기").content.info)
+        val id = desk.memo("2일 80Mbps").id
+        fun add(change: (String) -> String) {
+            val doc = desk.doc("공유기")
+            desk.apply(Change(documents = listOf(doc.copy(content = doc.content.copy(info = doc.content.info + InfoRow("색", "흰색"), body = change(doc.content.body))))))
+        }
+        add { it.replace("| 1일 | 90Mbps |", "| 1일 | 90Mbps |\n| 2일 | 80Mbps[^$id] |") + "\n## 새로 보탠 내용\n- 안방에서 끊김[^$id]" }
+        desk.write("공유기", file("5만 원").replace("## 옛 단락\n지울 글이다.", "끝이다."))
+        val doc = desk.doc("공유기")
+        assertEquals(listOf("개요", "기록", "새로 보탠 내용"), doc.sections.map { it.title }.filter(String::isNotEmpty))
+        assertTrue("| 1일 | 90Mbps |\n| 2일 | 80Mbps[^$id] |\n끝이다." in doc.content.body)
+        assertTrue("7만" !in doc.content.body && "지울 글" !in doc.content.body && "- 안방에서 끊김[^$id]" in doc.content.body)
+        assertEquals(listOf(InfoRow("가격", "5만 원"), InfoRow("색", "흰색")), doc.content.info)
+        // 올린 적이 없는 문서에는 뒤에 붙인다.
+        desk.write("메모로 쓴 것", "직접 쓴 글이다.")
+        desk.write("메모로 쓴 것", file("5만 원"))
+        assertTrue(desk.doc("메모로 쓴 것").content.body.let { it.indexOf("직접 쓴 글이다") in 0 until it.indexOf("짜리다") })
+    }
+
     @Test fun `고친 것이 없으면 판을 만들지 않고, 그 사이 바뀌었으면 거절한다`() {
         desk.write("강릉", "KTX로 감")
         val doc = desk.doc("강릉")
@@ -309,6 +331,7 @@ class SearchTest {
         assertEquals(page, desk.wiki.frontPage(today, SEOUL))
         assertEquals(3, page.onThisDay.size)
         assertTrue(desk.wiki.frontPage(today.plusDays(1), SEOUL).onThisDay.isEmpty())
+        assertTrue("시킨 말은 보이지 않는다", desk.wiki.frontPage(today, SEOUL, page.onThisDay.mapTo(HashSet()) { it.id }).onThisDay.isEmpty())
     }
 
     @Test fun `문서 5천 개에서도 바로 찾는다`() {

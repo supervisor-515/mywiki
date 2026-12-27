@@ -44,7 +44,7 @@ fun OrganizeScreen() {
     val model = ui.model
     val jobs by model.jobs.collectAsStateWithLifecycle()
     val status by model.tidying.status.collectAsStateWithLifecycle()
-    val rows = jobs.values.filter { it.task.docId != null && ui.wiki.byId[it.task.docId]?.gone == false }
+    val rows = jobs.values.filter { it.task.organize && ui.wiki.byId[it.task.docId]?.gone == false }
         .sortedWith(compareBy({ it.task.memoId != status.memoId }, { it.state != TidyJob.State.QUEUED }, { it.task.docId }))
     val queued = rows.count { it.state == TidyJob.State.QUEUED }
     val left = ui.wiki.unorganized(jobs)
@@ -146,9 +146,12 @@ private fun OrganizeRow(job: TidyJob, running: Boolean) {
     }
 }
 
+private val MARK = Regex("""\[\^\d+]""")
+
 /** AI에게 고치라고 적은 말에서 읽는 사람에게 필요 없는 부분을 뺀다. */
-private fun String.forReader(title: String) = removePrefix("‘$title’: ")
+internal fun String.forReader(title: String) = removePrefix("‘$title’: ")
     .removeSuffix(" 계산한 값이면 sums에 식을 적는다.").removeSuffix(" 되살려라.").replace("메모에 없는", "원래 글에 없는")
+    .replace(MARK, "메모")
 
 /** 고른 zip을 정말 넣을지 묻는다. */
 @Composable

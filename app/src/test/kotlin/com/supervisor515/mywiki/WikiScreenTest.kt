@@ -60,6 +60,8 @@ import com.supervisor515.mywiki.ui.NavState
 import com.supervisor515.mywiki.ui.Navigator
 import com.supervisor515.mywiki.ui.Route
 import com.supervisor515.mywiki.ui.Sheet
+import com.supervisor515.mywiki.core.wiki.setLocked
+import com.supervisor515.mywiki.ui.orders
 import com.supervisor515.mywiki.ui.Tab
 import com.supervisor515.mywiki.ui.WikiTheme
 import java.io.File
@@ -353,6 +355,61 @@ class WikiScreenTest {
         nav.open(Sheet.Ask(doc.id))
         see("문서를 모두 읽어서 토큰을 많이 써요")
         shot("sheet_ask_document")
+    }
+
+    /** 다 하지 못했으면 다 한 것처럼 말하지 않고, 시킨 말은 원본 메모로 치지 않는다. */
+    @Test fun halfDoneRequestSaysSo() {
+        val good = WrittenSection(at = "2", heading = "", old = "40분간", text = "50분간")
+        val bad = WrittenSection(at = "2", heading = "", old = "300g을 넣고", text = "700g을 넣고")
+        ai.answer = { if (it.name == "review") Review() else Written(listOf(WrittenDocument("김치찌개", "시간 고침", sections = listOf(good, bad)))) }
+        start(Route.Doc(1), Sheet.Ask(1, 1))
+        compose.onNode(hasSetTextAction()).performTextInput("50분으로 바꾸고 고기를 늘려 줘")
+        click("고치기")
+        see("‘김치찌개’ 문서를 일부만 고쳤어요")
+        see("고치지 못한 곳")
+        see("시간 고침")
+        shot("result_ask_half")
+        assertTrue("300g을 넣고 50분간" in wiki.byId.getValue(1).content.body)
+        assertEquals(setOf(13L), model.jobs.value.orders())
+        val memos = wiki.byId.getValue(1).memoIds.size
+        nav.open(Sheet.More(1))
+        see("메모 ${memos}개")
+    }
+
+    @Test fun lockedDocumentIsNotShortened() {
+        start(Route.Doc(1)) { change { setLocked(1, true) } }
+        see("개요")
+        nav.open(Sheet.Section(1, 3))
+        see("직접 고치기")
+        assertTrue(compose.onAllNodesWithText("짧게 줄이기").fetchSemanticsNodes().isEmpty())
+    }
+
+    /** 지우기만 해도 남은 합계가 틀려지면 그것만 맞춘다. 메모는 생기지 않는다. */
+    @Test fun deletingFixesTheTotal() {
+        ai.answer = { prompt ->
+            if (prompt.name == "review") Review()
+            else Written(listOf(WrittenDocument("간식", "합계 맞춤", sections = listOf(WrittenSection(at = "1", heading = "", old = "모두 20,500원을 썼다.[^13]", text = "모두 12,000원을 썼다.[^13]")))))
+        }
+        start {
+            val memo = change { now -> saveMemo("# 간식\n## 개요\n모두 20,500원을 썼다.\n## 지출\n| 것 | 값 |\n|---|---|\n| 김밥 | 12,000원 |\n| 우유 | 8,500원 |", emptyList(), now) }!!.memos.single()
+            change { now -> place(memo, "간식", now) }
+        }
+        val id = wiki.find("간식")!!.id
+        val memos = wiki.memos.size
+        nav.open(Route.Doc(id))
+        nav.open(Sheet.Section(id, 1))
+        click("직접 고치기")
+        until { nav.top.route is Route.Edit }
+        compose.onNode(hasSetTextAction()).performTextReplacement("| 것 | 값 |\n|---|---|\n| 김밥 | 12,000원 |")
+        click("저장")
+        until { "모두 12,000원" in wiki.byId.getValue(id).content.body }
+        see("‘간식’ 문서에서 고친 곳을 정리했어요")
+        assertEquals(memos, wiki.memos.size)
+        val job = model.jobs.value.values.single()
+        assertEquals(job, job.toRow().toJob())
+        nav.root(Tab.HOME)
+        click("보기")
+        until { nav.top.route == Route.Doc(id) }
     }
 
     @Test fun researchWithoutSourcesChangesNothing() {
@@ -767,7 +824,7 @@ class WikiScreenTest {
     }
 
     @Test fun sectionCanBeTouchedUp() {
-        ai.answer = { if (it.name == "shorten") Shortened("첫 김치찌개에는 참치를 넣었고 별로였다.[^1]") else Written() }
+        ai.answer = { if (it.name == "shorten") Shortened("2026년 10월 3일 첫 김치찌개에는 참치를 넣었고 별로였다.[^1]") else Written() }
         start(Route.Doc(1), Sheet.Section(1, 3))
         see("짧게 줄이기")
         shot("sheet_section")
@@ -775,7 +832,7 @@ class WikiScreenTest {
         until { "참치는 잘못이 없다" !in wiki.byId.getValue(1).content.body }
         nav.open(Sheet.Section(1, 3))
         click("짧게 줄이기")
-        until { "첫 김치찌개에는 참치를 넣었고 별로였다." in wiki.byId.getValue(1).content.body }
+        until { "2026년 10월 3일 첫 김치찌개에는 참치를 넣었고 별로였다." in wiki.byId.getValue(1).content.body }
         until { nav.sheet == null }
         nav.open(Sheet.Section(1, 1))
         click("사실이 틀려요")

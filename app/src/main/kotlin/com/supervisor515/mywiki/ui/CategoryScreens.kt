@@ -169,15 +169,16 @@ fun MemosScreen(route: Route.Memos) {
     val wiki = ui.wiki
     val doc = route.docId?.let(wiki.byId::get)
     val jobs by ui.model.jobs.collectAsStateWithLifecycle()
-    val memos = remember(wiki, route) {
+    val orders = jobs.orders()
+    val memos = remember(wiki, route, orders) {
         when {
-            doc != null -> doc.memoIds.mapNotNull(wiki.memoById::get).sortedByDescending { it.at }
+            doc != null -> doc.memoIds.filter { it !in orders }.mapNotNull(wiki.memoById::get).sortedByDescending { it.at }
             route.waitingOnly -> wiki.waiting
             else -> wiki.memos
         }
     }
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = Space.x6)) {
-        item { Quiet((if (doc != null) "‘${doc.title}’ 문서의 근거가 된 메모예요. " else "") + "쓴 그대로 보관하고, AI가 고치지 않아요.") }
+        item { Quiet((if (doc != null) "‘${doc.title}’ 문서에 쓰인 메모예요. " else "") + "쓴 그대로 보관하고, AI가 고치지 않아요.") }
         val idle = if (route.waitingOnly) memos.filter { jobs[it.id]?.state != TidyJob.State.QUEUED } else emptyList()
         if (idle.isNotEmpty() && ui.model.tidying.connected) item {
             WikiButton("모두 정리하기", Modifier.screenPadding().padding(bottom = Space.x4).fillMaxWidth()) { ui.model.tidy(idle.map { it.id }) }

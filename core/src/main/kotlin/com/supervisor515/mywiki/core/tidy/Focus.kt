@@ -5,6 +5,7 @@ import com.supervisor515.mywiki.core.wiki.Document
 import com.supervisor515.mywiki.core.wiki.LineKind
 import com.supervisor515.mywiki.core.wiki.Section
 import com.supervisor515.mywiki.core.wiki.Wiki
+import com.supervisor515.mywiki.core.wiki.isRow
 import com.supervisor515.mywiki.core.wiki.kinds
 import com.supervisor515.mywiki.core.wiki.plain
 
@@ -58,19 +59,64 @@ internal fun Document.aim(query: String): Map<Int, Int> {
     return scores.filter { it.second > 0 && it.second >= best / 2 }.sortedByDescending { it.second }.take(SEEDS).associate { it.first to SEED }
 }
 
-/** 틀렸다고 한 문장과 비슷한 말이 있고 같은 메모를 근거로 한 단락 */
-internal fun Document.saying(wrong: String): Map<Int, Int> {
+/** 문서의 요약. 새 메모로 틀려지기 쉬우므로 늘 함께 보여 준다. */
+internal fun Document.overview(): Int? = sections.indices.firstOrNull { sections[it].title == OVERVIEW && sections[it].text.isNotBlank() }
+    ?: sections.indices.firstOrNull { sections[it].level == 0 && sections[it].text.isNotBlank() }
+
+private const val OVERVIEW = "개요"
+
+/** "7만 원", "40분"처럼 단위까지 붙은 값. "70,000원"은 "7만 원"과 같다. 날짜와 횟수는 어디에나 있어서 뺀다. */
+private val VALUE = Regex("""\d[\d,.]*\d\s?[가-힣a-zA-Z%]?|\d\s?[가-힣a-zA-Z%]""")
+private fun values(text: String) = VALUE.findAll(flat(plain(text))).map { it.value.filterNot { c -> c.isWhitespace() || c == ',' } }.filter { it.last() !in "년월일회번개" }.toSet()
+
+/** 셈하거나 견준 말. 기록을 고치면 틀려지기 쉽다. */
+private val SUMMARY = Regex("""합계|총|평균|모두|누적|가장|최고|최저|최근|지금까지|\d\s?(회|번|개|곳|차례)|[한두세네]\s(번|개|곳|차례)""")
+
+private val WORD = Regex("""[\p{L}\p{N}]{2,}""")
+private fun terms(text: String) = WORD.findAll(plain(text)).map { it.value }.toSet()
+
+/** [old]를 [new]로 고친 뒤에도 옛 값이나, 그것으로 셈한 말이 남아 있는 줄인지 */
+private class Stale(old: String, new: String) {
+    private val gone = values(old) - values(new)
+    private val words = terms(old) - terms(new)
+    private val counted = digits(plain(old)) != digits(plain(new))
+
+    /** @param near 고친 기록을 요약한 말이 있을 만한 곳 */
+    fun hits(line: String, near: Boolean): Boolean =
+        values(line).any(gone::contains) || near && (counted && SUMMARY.containsMatchIn(plain(line)) || terms(line).any(words::contains))
+}
+
+/** 고친 내용과 어긋날 수 있는 단락. [memoId]가 붙은 줄은 방금 고친 글이다. */
+internal fun Document.stale(old: String, new: String, memoId: Long): Map<Int, Int> {
+    val stale = Stale(old, new)
+    val overview = overview()
+    val widths = old.split('\n').filter(::isRow).mapTo(HashSet()) { it.count { c -> c == '|' } }
+    return sections.indices.filter { i ->
+        // 고친 줄이 있던 표
+        val home = sections[i].lines.any { isRow(it) && it.count { c -> c == '|' } in widths }
+        sections[i].lines.any { "[^$memoId]" !in it && stale.hits(it, near = i == overview || home && (!isRow(it) || SUMMARY.containsMatchIn(it))) }
+    }.take(SEEDS).associateWith { SEED }
+}
+
+internal fun Document.staleInfo(old: String, new: String): Boolean = Stale(old, new).let { stale -> content.info.any { stale.hits(it.name + " " + it.value, near = true) } }
+
+/** 틀렸다고 한 문장과 비슷한 말이 있고 같은 메모를 근거로 한 단락. 바로잡은 메모가 [memoId]다. */
+internal fun Document.saying(wrong: String, memoId: Long, own: Boolean): Map<Int, Int> {
     val refs = refsIn(wrong).toSet()
     val wanted = pairs(plain(wrong))
     if (wanted.isEmpty()) return emptyMap()
     return sections.withIndex().filter { (_, section) ->
-        refsIn(section.text).any(refs::contains) && section.lines.any { line ->
+        // 표에 덧붙여 둔 맞는 내용은 알맞은 칸으로 옮겨야 한다.
+        section.lines.any { isRow(it) && "[^$memoId]" in it && FIXED in it } || (own || refsIn(section.text).any(refs::contains)) && section.lines.any { line ->
             // 같은 사실을 짧게 적은 곳도 있으므로 짧은 쪽을 기준으로 견준다.
-            val own = pairs(title + plain(line))
-            line.isNotBlank() && own.count(wanted::contains).let { it >= 3 && it >= minOf(own.size, wanted.size) * 0.25 }
+            val said = pairs(title + plain(line))
+            line.isNotBlank() && "[^$memoId]" !in line && said.count(wanted::contains).let { it >= 3 && it >= minOf(said.size, wanted.size) * 0.25 }
         }
     }.take(MAX_NEEDS).associate { it.index to SEED }
 }
+
+/** 표의 틀린 줄 끝에 맞는 내용을 덧붙일 때 쓰는 말 */
+internal const val FIXED = "바로잡음:"
 
 /** [memoId]를 근거로 단 단락. 사용자가 방금 고친 곳이다. */
 internal fun Document.touched(memoId: Long): Map<Int, Int> =
@@ -84,20 +130,29 @@ private const val TYPO = 6
 
 /**
  * 사용자가 직접 고친 뒤에 AI가 정리할 것이 있으면 그 일을 돌려준다. 고친 곳은 코드로 찾으므로 여기서는 AI를 쓰지 않는다.
+ * 지우기만 했으면 남은 합계나 요약이 틀려질 수 있을 때만 맡긴다.
  * @param change [Wiki.edit]의 결과. 지우기만 했으면 메모가 없다.
  */
 fun Wiki.afterEdit(change: Change): TidyTask? {
-    val memo = change.memos.singleOrNull() ?: return null
+    val memo = change.memos.singleOrNull()
     val after = change.documents.single()
     val before = byId[after.id] ?: return null
     if (after.locked) return null
     fun Document.lines() = content.body.split('\n').filter(String::isNotBlank)
     val removed = before.lines() - after.lines().toSet()
+    val text = removed.joinToString("\n").take(MAX_REMOVED)
+    if (memo == null) {
+        val moved = after.lines() - before.lines().toSet()
+        val left = digits(plain(text)).isNotEmpty() && (after.stale(text, moved.joinToString("\n"), 0).isNotEmpty() || after.staleInfo(text, moved.joinToString("\n")))
+        return if (left) TidyTask.erased(after, text) else null
+    }
     val added = after.lines().filter { memo.id in refsIn(it) }
-    val typos = added.all { line ->
+    val new = added.joinToString("\n")
+    // 짧게 고쳤어도 요약에 옛말이 남으면 오타가 아니다.
+    val typos = after.stale(text, new, memo.id).isEmpty() && !after.staleInfo(text, new) && added.all { line ->
         removed.any { old -> digits(plain(old)) == digits(plain(line)) && pairs(plain(old)).let { a -> pairs(plain(line)).let { b -> (a - b).size + (b - a).size <= TYPO } } }
     }
-    return if (typos) null else TidyTask(memo.id, TidyMode.EDIT, after.title, removed = removed.joinToString("\n").take(MAX_REMOVED).ifEmpty { null })
+    return if (typos) null else TidyTask(memo.id, TidyMode.EDIT, after.title, removed = text.ifEmpty { null })
 }
 
 private const val MAX_REMOVED = 1_500

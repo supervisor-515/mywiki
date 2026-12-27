@@ -7,9 +7,11 @@ import com.supervisor515.mywiki.core.wiki.Document
 import com.supervisor515.mywiki.core.wiki.EditRefused
 import com.supervisor515.mywiki.core.wiki.Imported
 import com.supervisor515.mywiki.core.wiki.LineKind
+import com.supervisor515.mywiki.core.wiki.appended
 import com.supervisor515.mywiki.core.wiki.connect
 import com.supervisor515.mywiki.core.wiki.kinds
 import com.supervisor515.mywiki.core.wiki.merged
+import com.supervisor515.mywiki.core.wiki.noteIn
 import com.supervisor515.mywiki.core.wiki.parseSections
 import com.supervisor515.mywiki.core.wiki.plus
 import com.supervisor515.mywiki.core.wiki.Editor
@@ -56,7 +58,8 @@ internal class Assembly(
  * @param near 거짓이면 문서를 하나만 고친다.
  * @param free 이 메모를 근거로 쓴 문장이 없어도 된다.
  * @param focus 문서마다 AI에게 보여 준 단락. 보여 주지 않은 단락은 고치지 못한다. null이면 모두 보여 준 것이다.
- * @param organize 있는 문서를 다시 짜는 일이다. 고칠 것이 없으면 그대로 두어도 되고, 분류도 다시 고른다.
+ * @param organize 있는 문서를 다시 짜는 일이다. 고칠 것이 없으면 그대로 두어도 된다.
+ * @param raw 이 제목의 문서에는 메모를 쓴 그대로도 덧붙인다. 다 옮기지 못한 메모일 때 쓴다.
  * @param whole 통째로 올린 문서. 글은 AI의 답이 아니라 여기서 온다.
  */
 internal fun Wiki.assemble(
@@ -73,6 +76,7 @@ internal fun Wiki.assemble(
     research: Research? = null,
     organize: Boolean = false,
     focus: Focus? = null,
+    raw: String? = null,
 ): Assembly {
     val problems = ArrayList<String>()
     val skipped = ArrayList<String>()
@@ -117,11 +121,12 @@ internal fun Wiki.assemble(
         val photos = memo.photos.filter { photo -> edited.none { photo in it.after.content.body } && sections.none { s -> s.lines.any { photo in it } } }
         if (photos.isNotEmpty()) sections = sections.withPhotos(photos, memo.id)
         val content = Content(
-            categories = if (organize) tree.accept(doc.categories).ifEmpty { old?.content?.categories.orEmpty() }
-            else old?.content?.categories?.ifEmpty { null } ?: tree.accept(doc.categories),
+            // 이미 고른 분류는 AI가 바꾸지 않는다.
+            categories = old?.content?.categories?.ifEmpty { null } ?: tree.accept(doc.categories),
             info = if (whole != null) wiki.merged(old, whole, emptyList()).info else doc.info.map { InfoRow(oneLine(it.name), oneLine(it.value)) }.filter { it.name.isNotEmpty() && it.value.isNotEmpty() }
                 .ifEmpty { old?.content?.info.orEmpty() },
-            body = sections.toBody(),
+            body = sections.toBody().let { if (old == null || whole != null) it else carried(old.content.body, it, memo) }
+                .let { if (raw != null && (old?.title ?: title) == raw) appended(it, memo) else it },
         )
         val summary = oneLine(doc.summary).take(80).ifEmpty { if (old == null) "문서를 새로 만듦" else "새 메모 반영" }
         val change = try {
@@ -163,6 +168,7 @@ private fun merge(old: Document?, doc: WrittenDocument, jokes: Boolean, organize
     val before = old?.sections.orEmpty()
     val known = before.flatMap { it.lines }.flatMap(::sentences).mapTo(HashSet()) { it.trim() }
     val keep = before.flatMap { it.lines.zip(it.lines.kinds()) }.filter { it.second == LineKind.PHOTO || it.second == LineKind.NOTE }.map { it.first.trim() }
+    val names = old?.notes.orEmpty().keys
     val whole = doc.rewrite && old != null
     if (whole && !organize) {
         problems += "‘${doc.title}’ 문서를 통째로 다시 쓰지 않는다. rewrite를 false로 하고 바뀐 곳만 쓴다."
@@ -188,7 +194,12 @@ private fun merge(old: Document?, doc: WrittenDocument, jokes: Boolean, organize
         val raw = part.text.replace("\r\n", "\n").trim('\n').split('\n').map(String::trimEnd)
         val lines = raw.zip(raw.kinds()).mapNotNull { (line, kind) ->
             when (kind) {
-                LineKind.PHOTO, LineKind.NOTE -> line.takeIf { it.trim() in keep }
+                LineKind.PHOTO -> line.takeIf { it.trim() in keep }
+                // 짧은 설명 각주는 새로 달 수 있다. 있던 각주는 바꾸지 못하고, 웹 출처는 앱이 적는다.
+                LineKind.NOTE -> line.takeIf { it.trim() in keep } ?: noteIn(line)!!.first.let { name ->
+                    if (name in names) problems += "‘${doc.title}’ 문서에 [^$name] 각주가 이미 있다. 새 각주에는 다른 이름을 쓴다."
+                    line.takeUnless { name in names || name.startsWith("웹") }
+                }
                 // 새로 쓰는 단락 안의 제목은 하위 단락이 된다.
                 LineKind.HEADING -> if (at != null || level == 4) line.removeHeading() else "#".repeat(line.takeWhile { it == '#' }.length.coerceIn(level + 1, 4)) + " " + line.removeHeading()
                 LineKind.PROSE, LineKind.QUOTE ->

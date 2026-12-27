@@ -15,7 +15,8 @@ data class FrontPage(
     val onThisDay: List<Memo>,
 )
 
-fun Wiki.frontPage(today: LocalDate, zone: ZoneId): FrontPage {
+/** @param hidden 메모가 아니라 AI에게 시킨 말이라 보여 주지 않을 것 */
+fun Wiki.frontPage(today: LocalDate, zone: ZoneId, hidden: Set<Long> = emptySet()): FrontPage {
     val random = Random(today.toEpochDay())
     val featured = documents.sortedByDescending { it.content.body.length }.take(10)
         .filter { it.content.body.length > 60 }.randomOrNull(random)
@@ -28,7 +29,7 @@ fun Wiki.frontPage(today: LocalDate, zone: ZoneId): FrontPage {
     }.take(3).toList()
     val onThisDay = memos.filter { memo ->
         val day = Instant.ofEpochMilli(memo.at).atZone(zone).toLocalDate()
-        day.year < today.year && day.monthValue == today.monthValue && day.dayOfMonth == today.dayOfMonth
+        memo.id !in hidden && day.year < today.year && day.monthValue == today.monthValue && day.dayOfMonth == today.dayOfMonth
     }
     return FrontPage(featured, facts, onThisDay.take(5))
 }

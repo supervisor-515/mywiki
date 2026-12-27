@@ -55,6 +55,7 @@ import com.supervisor515.mywiki.R
 import com.supervisor515.mywiki.TidyPrefs
 import com.supervisor515.mywiki.core.tidy.TidyMode
 import com.supervisor515.mywiki.core.tidy.TidyStep
+import com.supervisor515.mywiki.core.tidy.TidyTask
 import com.supervisor515.mywiki.core.tidy.Tone
 import com.supervisor515.mywiki.core.tidy.withoutJokes
 import com.supervisor515.mywiki.core.wiki.Block
@@ -92,6 +93,16 @@ val TONES = listOf(
     Triple(Tone.SPICY, "많이", "쌀뜨물을 넣으면 국물이 진해진다. ~~버리려던 물의 화려한 복귀~~ ~~하수구는 이 소식을 접하고 말을 아꼈다~~"),
 )
 
+/** 정리한 결과를 볼 화면. 메모가 없는 일이면 문서를 연다. */
+fun resultRoute(memoId: Long): Route = when (val docId = TidyTask.docOf(memoId)) {
+    null -> Route.Saved(memoId)
+    -memoId -> Route.Organize
+    else -> Route.Doc(docId)
+}
+
+/** 메모가 아니라 AI에게 시킨 말. 원본 메모로 보여 주지 않는다. */
+fun Map<Long, TidyJob>.orders(): Set<Long> = values.filter { it.task.request || it.task.research }.mapTo(HashSet()) { it.task.memoId }
+
 /** 정리한 결과를 한 줄로 */
 fun TidyJob.headline(wiki: Wiki): String {
     val repo = wiki.memoById[task.memoId]?.takeIf { task.wrong == null }?.let { commitRepo(it.text) }?.substringAfter('/')
@@ -99,7 +110,7 @@ fun TidyJob.headline(wiki: Wiki): String {
     val first = report?.items?.firstOrNull()
     val title = first?.let { wiki.byId[it.docId]?.title }
     return when {
-        task.request && report?.undone != true -> if (first == null) "‘${task.target}’ 문서를 고치지 않았어요" else "‘$title’ 문서를 말한 대로 고쳤어요"
+        task.request && report?.undone != true -> if (first == null) "‘${task.target}’ 문서를 고치지 않았어요" else if (report.problems.isEmpty()) "‘$title’ 문서를 말한 대로 고쳤어요" else "‘$title’ 문서를 일부만 고쳤어요"
         task.edit && report?.undone != true -> if (first == null) "‘${task.target}’ 문서에서 더 고칠 것이 없었어요" else "‘$title’ 문서에서 고친 곳을 정리했어요"
         report == null -> "메모를 정리하지 못했어요"
         first == null && task.research -> "조사했지만 문서는 고치지 않았어요"
@@ -108,9 +119,9 @@ fun TidyJob.headline(wiki: Wiki): String {
         first == null && repo != null && report.looked && report.problems.isEmpty() -> "$repo 코드를 봤지만 더 채울 것이 없었어요"
         first == null && repo != null -> "$repo 커밋을 정리하지 못했어요"
         repo != null -> if (first?.fresh == true) "$repo 커밋으로 ‘$title’ 문서를 만들었어요" else "$repo 커밋을 ‘$title’ 문서에 정리했어요"
-        first == null && task.wrong != null -> "다른 문서에는 고칠 곳이 없었어요"
+        first == null && task.wrong != null -> "더 고칠 곳이 없었어요"
         first == null -> "문서에 넣지 않았어요"
-        task.wrong != null -> "다른 문서 ${report.items.size}개도 바로잡았어요"
+        task.wrong != null -> if (report.items.size == 1) "‘$title’ 문서의 같은 내용도 바로잡았어요" else "문서 ${report.items.size}개의 같은 내용도 바로잡았어요"
         report.asWritten -> "원문을 그대로 두었어요"
         report.items.size > 1 -> "메모 하나로 문서 ${report.items.size}개가 자랐어요"
         first.fresh -> "‘$title’ 문서를 만들었어요"
@@ -121,7 +132,7 @@ fun TidyJob.headline(wiki: Wiki): String {
 /** 끝났다고 알릴 말. 알릴 것이 없으면 null */
 fun TidyJob.news(wiki: Wiki, jobs: Map<Long, TidyJob>): String? = when {
     // 문서를 다시 짜는 일은 하나하나 알리지 않고 모두 끝났을 때만 알린다.
-    task.docId != null -> "문서 정리를 마쳤어요".takeIf { jobs.values.none { it.task.docId != null && it.state == TidyJob.State.QUEUED } }
+    task.organize -> "문서 정리를 마쳤어요".takeIf { jobs.values.none { it.task.organize && it.state == TidyJob.State.QUEUED } }
     (task.wrong != null || task.edit) && report?.items.isNullOrEmpty() -> null
     else -> headline(wiki)
 }
@@ -142,7 +153,7 @@ fun TidyBanner() {
     val model = ui.model
     val status by model.tidying.status.collectAsStateWithLifecycle()
     val jobs by model.jobs.collectAsStateWithLifecycle()
-    val (documents, memos) = jobs.values.filter { it.state == TidyJob.State.QUEUED }.partition { it.task.docId != null }
+    val (documents, memos) = jobs.values.filter { it.state == TidyJob.State.QUEUED }.partition { it.task.organize }
     if (documents.isEmpty() && memos.isEmpty()) return
     val running = status.memoId
     // 메모가 먼저다. 메모가 없을 때만 문서 정리를 알린다.
@@ -210,10 +221,10 @@ fun SavedScreen(memoId: Long) {
                         Lead(if (job.report?.items.isNullOrEmpty()) "확인되지 않는 내용이 섞여서 문서는 그대로 두었어요." else "확인되지 않는 단락은 빼고 넣었어요.")
                     }
                     if (job.task.request && job.report?.problems.orEmpty().isNotEmpty()) {
-                        Lead(if (job.report?.items.isNullOrEmpty()) "말한 것과 다르게 고쳐질 수 있어서 문서는 그대로 두었어요. 조금 더 자세히 말해 보세요." else "말한 것과 다른 곳은 빼고 고쳤어요.")
+                        Lead(if (job.report?.items.isNullOrEmpty()) "말한 것과 다르게 고쳐질 수 있어서 문서는 그대로 두었어요. 조금 더 자세히 말해 보세요." else "고치지 못한 곳: " + job.report.problems.joinToString("\n") { it.forReader(job.task.target.orEmpty()) })
                     }
-                    if (job.report?.asWritten == true && !job.report.undone) Lead("다듬은 글이 메모와 달라질 수 있어서, 쓴 그대로 넣었어요.")
-                    if (job.task.research && job.report?.problems.orEmpty().isNotEmpty()) Lead("출처로 확인되지 않는 내용이 섞여서 반영하지 않았어요.")
+                    if (job.report?.asWritten == true && !job.report.undone) Lead("다듬은 글이 메모와 달라질 수 있어서, 쓴 그대로 넣었어요. 문서의 옛 내용과 다르면 이 메모가 최신이에요.")
+                    if (job.task.research && job.report?.problems.orEmpty().isNotEmpty()) Lead(if (job.report?.items.isNullOrEmpty()) "출처로 확인되지 않는 내용이 섞여서 반영하지 않았어요." else "출처로 확인되지 않는 곳은 빼고 넣었어요.")
                 }
             }
             MemoBox(memo, Modifier.screenPadding().padding(top = Space.x4, bottom = Space.x2))
@@ -398,8 +409,8 @@ fun SectionSheet(docId: Long, index: Int) {
         ui.model.change("농담을 뺐어요", { nav.open(null) }) { now -> withoutJokes(docId, index, now) }
     }
     if (ui.model.tidying.connected && !doc.locked) ListRow("AI에게 고쳐 달라고 하기", sub = "이 단락에서 말한 것만 고쳐요") { nav.open(Sheet.Ask(docId, index)) }
-    if (ui.model.tidying.connected && parts.count { !isJoke(it) } > 1) {
-        ListRow(if (shortening) "줄이는 중" else "짧게 줄이기", sub = "사실은 그대로 두고 문장만 줄여요") {
+    if (ui.model.tidying.connected && !doc.locked && parts.count { !isJoke(it) } > 1) {
+        ListRow(if (shortening) "줄이는 중" else "짧게 줄이기", sub = "숫자와 날짜는 그대로 두고 문장만 줄여요") {
             if (!shortening) {
                 shortening = true
                 ui.model.shorten(docId, index) {

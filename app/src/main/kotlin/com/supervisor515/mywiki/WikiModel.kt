@@ -9,7 +9,6 @@ import com.supervisor515.mywiki.core.tidy.TidyMode
 import com.supervisor515.mywiki.core.tidy.TidyTask
 import com.supervisor515.mywiki.core.tidy.afterEdit
 import com.supervisor515.mywiki.core.tidy.correct
-import com.supervisor515.mywiki.core.tidy.refsIn
 import com.supervisor515.mywiki.core.wiki.Archive
 import com.supervisor515.mywiki.core.wiki.Change
 import com.supervisor515.mywiki.core.wiki.EditRefused
@@ -210,12 +209,12 @@ class WikiModel(
         tidying.start()
     }
 
-    fun stopOrganizing() = attempt { store.cancel { it.task.docId != null } }
+    fun stopOrganizing() = attempt { store.cancel { it.task.organize } }
 
     /** 새 형식으로 정리한 것을 모두 되돌린다. 그 뒤에 다시 바뀐 문서는 건드리지 않는다. */
     fun undoOrganized() = attempt {
         val wiki = wiki.value!!
-        val done = jobs.value.values.filter { it.task.docId != null && it.report?.live?.isNotEmpty() == true }
+        val done = jobs.value.values.filter { it.task.organize && it.report?.live?.isNotEmpty() == true }
         val (changed, still) = done.partition { it.report!!.changedSince(wiki).isNotEmpty() }
         still.forEach { job -> store.undoTidy(job.task.memoId, job.report!!.live.mapTo(HashSet()) { it.docId }) }
         message.value = Message("문서 ${still.size}개를 되돌렸어요" + if (changed.isEmpty()) "" else ". 그 뒤에 고친 ${changed.size}개는 그대로 두었어요")
@@ -280,15 +279,14 @@ class WikiModel(
     /** 틀린 문장을 바로잡고, 같은 메모로 쓴 다른 문서도 살펴보게 한다. */
     fun correct(docId: Long, section: Int, wrong: String, right: String, onDone: () -> Unit) = attempt {
         val doc = wiki.value!!.byId.getValue(docId)
-        val refs = refsIn(wrong).toSet()
-        val others = wiki.value!!.documents.any { it.id != docId && !it.locked && it.memoIds.any(refs::contains) }
-        val follow = others && tidying.connected
+        // 같은 내용이 더 있는지는 폰에서 찾고, 있을 때만 AI에게 묻는다.
+        val follow = tidying.connected
         val change = store.change(records = { change ->
             Records(if (follow) listOf(TidyJob(TidyTask(change.memos.single().id, TidyMode.AUTO, doc.title, wrong))) else emptyList())
         }) { now -> correct(docId, section, wrong, right, now) }
         onDone()
         if (follow) tidying.start()
-        message.value = Message(if (follow) "바로잡았어요. 다른 문서도 살펴볼게요" else "바로잡았어요", change?.undo)
+        message.value = Message(if (follow) "바로잡았어요. 같은 내용이 더 있는지 살펴볼게요" else "바로잡았어요", change?.undo)
     }
 
     fun place(memoId: Long, title: String, onDone: (docId: Long) -> Unit) = attempt {

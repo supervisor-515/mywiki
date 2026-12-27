@@ -29,7 +29,7 @@ import com.supervisor515.mywiki.core.wiki.parseSections
 import com.supervisor515.mywiki.tidy.LabRunner
 import java.util.Locale
 
-/** 지어낸 메모 40개로 실제 ChatGPT의 품질을 재는 화면 */
+/** 지어낸 메모로 실제 ChatGPT의 품질을 재는 화면 */
 @Composable
 fun LabScreen(lab: LabRunner, share: (String) -> Unit) {
     val state by lab.state.collectAsStateWithLifecycle()

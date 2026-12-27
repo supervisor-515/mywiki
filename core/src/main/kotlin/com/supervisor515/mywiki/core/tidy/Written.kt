@@ -30,6 +30,8 @@ data class Written(
     val sums: List<Sum> = emptyList(),
     /** 쓰기 전에 더 읽어야 하는 단락 */
     val needs: List<Need> = emptyList(),
+    /** 메모에서 위키의 내용을 지우거나 고치라고 한 말. 메모에 적힌 글자 그대로다. */
+    val asked: List<String> = emptyList(),
 ) {
     @Serializable data class Need(val title: String, val at: String)
 }
@@ -144,7 +146,7 @@ internal object Schema {
     val organized = written(emptyArray(), emptyArray())
 
     /** 바뀐 곳만 고칠 때의 답 */
-    val written = written(arrayOf("old" to maybe), arrayOf("needs" to list(record("title" to text, "at" to text))))
+    val written = written(arrayOf("old" to maybe), arrayOf("needs" to list(record("title" to text, "at" to text)), "asked" to list(text)))
 
     private fun written(part: Array<Pair<String, JsonObject>>, more: Array<Pair<String, JsonObject>>) = record(
         "documents" to list(

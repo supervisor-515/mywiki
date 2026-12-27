@@ -4,8 +4,11 @@ import com.supervisor515.mywiki.core.wiki.Document
 import com.supervisor515.mywiki.core.wiki.LineKind
 import com.supervisor515.mywiki.core.wiki.Memo
 import com.supervisor515.mywiki.core.wiki.NOTE
+import com.supervisor515.mywiki.core.wiki.marked
+import com.supervisor515.mywiki.core.wiki.cells
 import com.supervisor515.mywiki.core.wiki.fact
 import com.supervisor515.mywiki.core.wiki.isJoke
+import com.supervisor515.mywiki.core.wiki.isRow
 import com.supervisor515.mywiki.core.wiki.kinds
 import com.supervisor515.mywiki.core.wiki.onlyLinks
 import com.supervisor515.mywiki.core.wiki.plain
@@ -33,7 +36,7 @@ private val KOREAN = Regex("""\d+(?:\.\d+)?(?:억|천만|백만|만|천|백)(?:\
 private val KOREAN_PART = Regex("""(\d+(?:\.\d+)?)(억|천만|백만|만|천|백)?""")
 
 /** "3만 2천", "3.2만", "32,000"을 모두 "32000"으로 */
-private fun flat(text: String): String = KOREAN.replace(COMMA.replace(text, "")) { match ->
+internal fun flat(text: String): String = KOREAN.replace(COMMA.replace(text, "")) { match ->
     KOREAN_PART.findAll(match.value).fold(BigDecimal.ZERO) { sum, part ->
         sum + part.groupValues[1].toBigDecimal() * BigDecimal(UNITS[part.groupValues[2]] ?: 1)
     }.stripTrailingZeros().toPlainString()
@@ -95,8 +98,12 @@ internal class Evidence(
     /** 사용자가 바로잡은 것을 옮기는 중이면, 근거가 사라질 수 있는 메모들 */
     val correction: Set<Long>? = null,
     shown: Collection<Document> = emptyList(),
+    /** 지금 정리하는 메모. 이 메모로 바뀐 옛 내용은 사라져도 된다. */
+    val memo: Memo? = null,
+    /** 사용자가 방금 지운 글. 합계를 다시 셈할 때 쓸 수 있다. */
+    removed: String? = null,
 ) {
-    private val seen = shown.joinToString("\n") { it.title + "\n" + it.content.info.joinToString("\n") { row -> row.value } + "\n" + it.content.body } + "\n" + research?.text.orEmpty()
+    private val seen = removed.orEmpty() + "\n" + shown.joinToString("\n") { it.title + "\n" + it.content.info.joinToString("\n") { row -> row.value } + "\n" + it.content.body } + "\n" + research?.text.orEmpty()
     private val given = sources.values.flatMapTo(HashSet()) { numbersFrom(it, zone) } + digits(seen)
     val urls = sources.values.flatMapTo(HashSet()) { urls(it.text) } + urls(seen) + research?.sources.orEmpty().map { it.url }
     val notes = research?.sources.orEmpty().mapTo(HashSet()) { it.name }
@@ -220,13 +227,117 @@ internal fun Edited.check(evidence: Evidence, sourced: Boolean = true, whole: Bo
         if (wrong.isNotEmpty()) add("‘$title’: 단락 제목 “$heading”에 메모에 없는 숫자가 있다.")
     }
 
-    if (before != null && whole) addAll(losses(before, after, evidence.correction))
+    addAll(footnotes(before, after, evidence))
+    if (before == null) return@buildList
+    addAll(overwritten(before, after, evidence))
+    if (whole) addAll(losses(settled(evidence.memo), after, evidence.correction))
+}
+
+/** 설명 각주는 한두 문장이면 된다. */
+private const val MAX_NOTE_TEXT = 200
+private const val MAX_NEW_NOTES = 3
+
+/** 새로 쓴 각주를 검사한다. 웹 출처는 앱이 적으므로 보지 않는다. */
+private fun footnotes(before: Document?, after: Document, evidence: Evidence): List<String> = buildList {
+    val title = after.title
+    val new = after.notes.filterKeys { it !in before?.notes.orEmpty() && it !in evidence.notes }
+    if (new.size > MAX_NEW_NOTES) add("‘$title’: 각주를 ${new.size}개나 새로 달았다. 꼭 필요한 것만 $MAX_NEW_NOTES 개까지 둔다.")
+    val used = after.footnotes.mapTo(HashSet()) { it.first }
+    for ((name, text) in new) {
+        if (name !in used) add("‘$title’: 각주 [^$name]의 설명만 있고 본문에 표시가 없다.")
+        if (text.length > MAX_NOTE_TEXT || text.isBlank()) add("‘$title’: 각주 [^$name]의 설명은 $MAX_NOTE_TEXT 자 안에서 한두 문장으로 쓴다.")
+        val shown = plain(text)
+        val wrong = digits(shown) - evidence.numbers
+        if (wrong.isNotEmpty()) add("‘$title’: 각주 “$shown”의 ${wrong.joinToString()}은(는) 메모에 없는 숫자다.")
+        val dates = if (wrong.isEmpty()) dates(shown).filterNot { (m, d, value) -> evidence.hasDate(m, d, value) } else emptyList()
+        if (dates.isNotEmpty()) add("‘$title’: 각주 “$shown”의 날짜 ${dates.joinToString { it.third }}이 메모와 다르다.")
+        val links = urls(text) - evidence.urls
+        if (links.isNotEmpty()) add("‘$title’: 각주에 메모에 없는 주소 ${links.joinToString()}가 있다.")
+    }
+}
+
+/** 글의 한 조각. 표는 한 줄, 나머지는 한 문장이다. */
+private class Piece(val line: Int, val at: Int, val text: String, val row: Boolean) {
+    val fact = fact(text)
+    val pairs = pairs(fact)
+    val cells = if (row) cells(text).map { plain(it).filterNot(Char::isWhitespace) } else emptyList()
+
+    /** 같은 것을 두고 한 말인지. 표는 첫 칸이나 칸의 절반이 같아야 한다. 그래야 새 기록이 옛 기록의 줄을 지우지 못한다. */
+    fun about(new: Piece): Double = when {
+        row != new.row -> 0.0
+        row -> if (cells.size != new.cells.size) 0.0 else cells.zip(new.cells).count { (a, b) -> a == b && a.isNotEmpty() }.let { same ->
+            if (cells[0].isNotEmpty() && cells[0] == new.cells[0] || same > 0 && same * 2 >= cells.size) 0.5 + same else 0.0
+        }
+        else -> pairs.count(new.pairs::contains).let { same -> if (same < 2) 0.0 else same.toDouble() / minOf(pairs.size, new.pairs.size) }
+    }
+}
+
+private fun pieces(lines: List<String>): List<Piece> = lines.zip(lines.kinds()).flatMapIndexed { i, (line, kind) ->
+    when (kind) {
+        LineKind.PROSE, LineKind.QUOTE -> sentences(line).mapIndexed { at, text -> Piece(i, at, text, false) }
+        LineKind.ROW -> listOf(Piece(i, 0, line, true))
+        else -> emptyList()
+    }.filter { it.fact.any(Char::isLetterOrDigit) }
+}
+
+/** 이 메모에서 온 글에 붙는 표시. 웹에서 찾은 것이면 이름으로 붙는다. */
+private fun Memo.marks() = if (id <= 0) emptyList() else listOf("[^$id]", "[^웹$id-")
+
+/** 새 메모로 바뀐 옛 조각과, 그것을 대신하는 새 글의 줄 */
+private fun replaced(before: List<String>, after: List<String>, memo: Memo?): Map<Piece, Int> {
+    val marks = memo?.marks().orEmpty().ifEmpty { return emptyMap() }
+    val old = pieces(before)
+    val new = pieces(after)
+    val kept = new.mapTo(HashSet()) { it.fact }
+    val known = old.mapTo(HashSet()) { it.fact }
+    val fresh = new.filter { it.fact !in known && marks.any { mark -> mark in after[it.line] } }
+    return old.filter { it.fact !in kept }.mapNotNull { piece ->
+        fresh.map { it to piece.about(it) }.maxByOrNull { it.second }?.takeIf { it.second >= 0.3 }?.let { piece to it.first.line }
+    }.toMap()
+}
+
+/** 새 메모로 바뀐 옛 내용을 뺀 고치기 전 문서. 여기 남은 것은 고친 뒤에도 있어야 한다. */
+internal fun Edited.settled(memo: Memo?): Document {
+    val old = before!!
+    val lines = old.content.body.split('\n')
+    val gone = replaced(lines, after.content.body.split('\n'), memo).keys.groupBy({ it.line }, { it.at })
+    if (gone.isEmpty()) return old
+    val left = lines.mapIndexedNotNull { i, line ->
+        val at = gone[i] ?: return@mapIndexedNotNull line
+        val rest = sentences(line).filterIndexed { n, _ -> n !in at }
+        if (rest.isEmpty() || isRow(line)) null else rest.joinToString("")
+    }
+    val info = old.content.info.filter { row -> row in after.content.info || after.content.info.none { it.name == row.name } }
+    return old.copy(content = old.content.copy(body = left.joinToString("\n"), info = info))
+}
+
+/** 바뀐 줄이 어느 옛 메모에서 왔는지 잃지 않게, 문서에서 사라진 표시를 대신 들어간 줄에 이어 붙인다. */
+internal fun carried(before: String, after: String, memo: Memo): String {
+    val old = before.split('\n')
+    val lines = after.split('\n').toMutableList()
+    for ((piece, at) in replaced(old, lines, memo)) {
+        val lost = refsIn(piece.text) - refsIn(lines.joinToString("\n")).toSet()
+        lines[at] = marked(lines[at], lost.joinToString("") { "[^$it]" }, piece.row)
+    }
+    return lines.joinToString("\n")
+}
+
+/** 먼저 쓴 메모를 나중에 정리하면서 더 최신인 값을 덮었는지 */
+private fun overwritten(before: Document, after: Document, evidence: Evidence): List<String> {
+    val memo = evidence.memo ?: return emptyList()
+    val lines = after.content.body.split('\n')
+    return replaced(before.content.body.split('\n'), lines, memo).mapNotNull { (piece, at) ->
+        val newer = refsIn(piece.text).mapNotNull(evidence.sources::get).filter { it.at > memo.at }.maxByOrNull { it.at } ?: return@mapNotNull null
+        val lost = digits(piece.fact) - lines.filter { "[^${newer.id}]" in it }.flatMap { digits(plain(it)) }.toSet()
+        if (lost.isEmpty() || (digits(plain(lines[at])) - digits(piece.fact)).none(digits(memo.text)::contains)) null
+        else "‘${before.title}’: “${piece.fact.take(60)}”은(는) 더 나중에 쓴 [^${newer.id}]의 내용이다. 먼저 쓴 메모로 덮지 말고 되살려라."
+    }
 }
 
 /** 이미 있던 내용을 잃었는지 */
 private fun losses(before: Document, after: Document, correction: Set<Long>?): List<String> = buildList {
     val lost = before.memoIds.toSet() - after.memoIds.toSet() - correction.orEmpty()
-    if (lost.isNotEmpty()) add("‘${before.title}’: ${lost.joinToString { "[^$it]" }}에서 나온 내용이 사라졌다. 되살려라.")
+    if (lost.isNotEmpty()) add("‘${before.title}’: ${lost.joinToString { "[^$it]" }}에서 나온 내용이 사라졌다. 되살려라. 새 메모로 바뀐 내용이면 바뀐 문장에 이 번호도 함께 붙인다.")
     val numbers = lostNumbers(before, after)
     if (correction == null && numbers.size > MAX_LOST) add("‘${before.title}’: 있던 숫자 ${numbers.joinToString()}이(가) 사라졌다. 되살려라.")
     val names = before.notes.keys - NOTE.findAll(after.content.body.lineSequence().filterNot { it.startsWith("[^") }.joinToString("\n")).map { it.groupValues[1] }.toSet()
@@ -257,18 +368,20 @@ internal fun lostNumbers(before: Document, after: Document): Set<String> {
     return digits(old) - digits(after.all()) - COUNT.findAll(old).map { it.groupValues[1] }.toSet()
 }
 
-/** 메모의 숫자와 주소가 고친 문서 어딘가에 남아 있는지 */
-internal fun missingFrom(memo: Memo, edited: List<Edited>, zone: ZoneId): List<String> = buildList {
-    val raw = edited.joinToString("\n") { it.after.content.info.joinToString("\n") { row -> row.value } + "\n" + it.after.content.body }
-    val have = digits(edited.joinToString(" ") { it.after.title + " " + it.after.content.info.joinToString(" ") { row -> row.name + " " + plain(row.value) } + " " + it.after.bodyText() })
+/** 메모의 주소가 고친 문서 어딘가에 남아 있는지 */
+internal fun missingFrom(memo: Memo, edited: List<Edited>): List<String> {
+    val urls = urls(memo.text) - urls(edited.joinToString("\n") { it.after.content.info.joinToString("\n") { row -> row.value } + "\n" + it.after.content.body })
+    return if (urls.isEmpty()) emptyList() else listOf("메모의 주소 ${urls.joinToString()}가 문서에 없다. 그대로 넣어라.")
+}
+
+/** 문서에 없는 메모의 숫자. "7만 원 말고 5만 원"처럼 스스로 버린 값일 수 있으므로, 빠져도 되는지는 AI 검수가 본다. */
+internal fun missingNumbers(memo: Memo, edited: List<Edited>, zone: ZoneId): Set<String> {
+    val have = digits(edited.joinToString(" ") { it.after.title + " " + it.after.content.info.joinToString(" ") { row -> row.name + " " + plain(row.value) } + " " + it.after.bodyText() + " " + it.after.notes.values.joinToString(" ", transform = ::plain) })
     val day = memo.date(zone)
-    val lost = digits(BULLET.replace(memo.text.replace(URL, " "), "")).filter { n ->
+    return digits(BULLET.replace(memo.text.replace(URL, " "), "")).filter { n ->
         val half = n.toIntOrNull()?.takeIf { it in 1..12 && ("시" in memo.text || ":" in memo.text) }?.let { "${it + 12}" }
         n !in have && half !in have && "20$n" !in have && !('.' in n && asDate(n).let { it.isNotEmpty() && have.containsAll(it) }) && n != "${day.year % 100}"
-    }
-    if (lost.isNotEmpty()) add("메모의 숫자 ${lost.joinToString()}이(가) 문서에 없다. 넣어라.")
-    val urls = urls(memo.text) - urls(raw)
-    if (urls.isNotEmpty()) add("메모의 주소 ${urls.joinToString()}가 문서에 없다. 그대로 넣어라.")
+    }.toSet()
 }
 
 /**
