@@ -4,6 +4,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
@@ -17,6 +18,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.produceState
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.Role
@@ -43,6 +45,7 @@ fun SearchScreen() {
         value = withContext(Dispatchers.Default) { query to wiki.search(query) }
     }
     val results = found.second
+    val topCategories = remember(wiki) { wiki.children(null).filter { wiki.countIn(it.name) > 0 } }
     Column(Modifier.fillMaxSize()) {
         WikiField(
             field, "검색", "제목, 본문, 메모 찾기",
@@ -51,6 +54,59 @@ fun SearchScreen() {
         LazyColumn(Modifier.weight(1f).fillMaxWidth(), contentPadding = PaddingValues(bottom = Space.x6)) {
             if (query.isBlank()) {
                 item { Quiet("초성만 넣어도 찾아요. 예를 들어 ㄱㅊㅉㄱ") }
+                if (ui.pinnedDocs.isNotEmpty()) {
+                    item { Cap("고정한 문서") }
+                    items(ui.pinnedDocs.take(5), key = { "pin-${it.id}" }) { doc ->
+                        ListRow(
+                            doc.title,
+                            sub = doc.firstWords(),
+                            trailing = doc.content.categories.firstOrNull(),
+                            kind = RowKind.LINK,
+                        ) { ui.open(doc) }
+                    }
+                }
+                if (ui.recentDocs.isNotEmpty()) {
+                    item {
+                        if (ui.pinnedDocs.isNotEmpty()) Band()
+                        Cap("최근 본 문서")
+                    }
+                    items(ui.recentDocs.take(5), key = { "recent-${it.id}" }) { doc ->
+                        ListRow(
+                            doc.title,
+                            sub = doc.firstWords(),
+                            trailing = doc.content.categories.firstOrNull() ?: ui.dates.ago(doc.updatedAt),
+                            kind = RowKind.LINK,
+                        ) { ui.open(doc) }
+                    }
+                }
+                if (topCategories.isNotEmpty()) {
+                    item {
+                        if (ui.pinnedDocs.isNotEmpty() || ui.recentDocs.isNotEmpty()) Band()
+                        Cap("분류로 바로 찾기", action = "전체") { ui.nav.root(Tab.CATEGORY) }
+                        FlowRow(
+                            Modifier.screenPadding().padding(bottom = Space.x2),
+                            horizontalArrangement = Arrangement.spacedBy(Space.x2),
+                            verticalArrangement = Arrangement.spacedBy(Space.x2),
+                        ) {
+                            topCategories.forEach { category ->
+                                Chip("${category.name} ${wiki.countIn(category.name)}") {
+                                    ui.nav.open(Route.AllDocuments(category = category.name))
+                                }
+                            }
+                        }
+                    }
+                }
+                if (wiki.documents.isNotEmpty()) {
+                    item {
+                        Band()
+                        ListRow(
+                            "모든 문서 빠르게 찾기",
+                            sub = "정렬·분류·초성으로 찾아봐요",
+                            trailing = "${wiki.documents.size}개",
+                        ) { ui.nav.open(Route.AllDocuments()) }
+                        ListRow("임의 문서") { ui.open(wiki.documents.random()) }
+                    }
+                }
                 return@LazyColumn
             }
             if (results.titles.isNotEmpty()) {

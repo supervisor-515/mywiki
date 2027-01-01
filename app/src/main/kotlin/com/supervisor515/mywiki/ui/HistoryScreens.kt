@@ -133,7 +133,7 @@ fun DiffScreen(route: Route.Diff) {
             } else {
                 WikiButton("역사 보기", Modifier.weight(1f)) { ui.nav.open(Route.History(doc.id)) }
             }
-            WikiButton("문서 보기", Modifier.weight(1f), primary = true) { ui.nav.open(Route.Doc(doc.id, changedAt = after)) }
+            WikiButton("문서 보기", Modifier.weight(1f), primary = true) { ui.nav.open(Route.Doc(doc.id)) }
         }
     }
 }

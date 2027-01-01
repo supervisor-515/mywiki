@@ -410,28 +410,37 @@ fun Photo(name: String, modifier: Modifier = Modifier) {
         ?: Box(shape.height(120.dp).background(colors.fill))
 }
 
-/** 바뀐 문서 한 줄: 제목, 판, 늘고 준 글자 수, 때, 요약 */
+/** 바뀐 문서 한 줄: 제목, 판, 늘고 준 글자 수, 때, 요약. [onDiff]가 있으면 오른쪽에 비교 버튼을 둔다. */
 @Composable
-fun ChangeRow(title: String, head: RevisionHead, onClick: () -> Unit) {
-    Column(
-        Modifier.fillMaxWidth().clickable(role = Role.Button, onClick = onClick)
-            .padding(horizontal = Space.x5, vertical = 9.dp),
-    ) {
-        Row(horizontalArrangement = Arrangement.spacedBy(7.dp)) {
-            Row(Modifier.weight(1f).alignByBaseline(), horizontalArrangement = Arrangement.spacedBy(7.dp)) {
-                Text(
-                    title, Modifier.weight(1f, fill = false).alignByBaseline(),
-                    style = type.item, color = colors.accent, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                )
-                Text(
-                    if (head.gone) "지워짐" else if (head.fresh) "새 문서" else "r${head.n}",
-                    Modifier.alignByBaseline(), style = type.meta, color = colors.ink3,
-                )
-                Delta(head.delta, Modifier.alignByBaseline())
+fun ChangeRow(title: String, head: RevisionHead, onDiff: (() -> Unit)? = null, onClick: () -> Unit) {
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        Column(
+            Modifier.weight(1f).clickable(role = Role.Button, onClick = onClick)
+                .padding(start = Space.x5, end = if (onDiff != null) Space.x2 else Space.x5, top = 9.dp, bottom = 9.dp),
+        ) {
+            Row(horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+                Row(Modifier.weight(1f).alignByBaseline(), horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+                    Text(
+                        title, Modifier.weight(1f, fill = false).alignByBaseline(),
+                        style = type.item, color = colors.accent, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    )
+                    Text(
+                        if (head.gone) "지워짐" else if (head.fresh) "새 문서" else "r${head.n}",
+                        Modifier.alignByBaseline(), style = type.meta, color = colors.ink3,
+                    )
+                    Delta(head.delta, Modifier.alignByBaseline())
+                }
+                Text(ui.dates.ago(head.at), Modifier.alignByBaseline(), style = type.meta, color = colors.ink3)
             }
-            Text(ui.dates.ago(head.at), Modifier.alignByBaseline(), style = type.meta, color = colors.ink3)
+            Text(head.summary, style = type.support, color = colors.ink2)
         }
-        Text(head.summary, style = type.support, color = colors.ink2)
+        if (onDiff != null) TextAction(
+            "비교",
+            Modifier.padding(end = Space.x3).semantics { contentDescription = "$title 변경사항 비교" },
+            color = colors.ink2,
+            style = type.support,
+            onClick = onDiff,
+        )
     }
 }
 

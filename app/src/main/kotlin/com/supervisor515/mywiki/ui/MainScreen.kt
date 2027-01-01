@@ -51,6 +51,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.supervisor515.mywiki.AccountState
+import com.supervisor515.mywiki.Browsing
 import com.supervisor515.mywiki.ConnectionState
 import com.supervisor515.mywiki.Look
 import com.supervisor515.mywiki.Message
@@ -87,6 +88,8 @@ class Actions(
     val setLook: (Look) -> Unit = {},
     val setTidy: (TidyPrefs) -> Unit = {},
     val setWelcomed: () -> Unit = {},
+    val togglePin: (Long) -> Unit = {},
+    val recordView: (Long) -> Unit = {},
 )
 
 @Composable
@@ -98,6 +101,7 @@ fun MainScreen(
     look: Look = Look(),
     tidy: TidyPrefs = TidyPrefs(),
     welcomed: Boolean = true,
+    browsing: Browsing = Browsing(),
     lab: LabRunner? = null,
     backups: Backups? = null,
     commits: Commits? = null,
@@ -108,8 +112,8 @@ fun MainScreen(
     Box(Modifier.fillMaxSize().background(colors.bg)) {
         val current = wiki
         if (current != null) {
-            val ui = remember(current, navigator.state) {
-                WikiUi(model, navigator, current, Dates(clock(), ZoneId.systemDefault()))
+            val ui = remember(current, navigator.state, browsing) {
+                WikiUi(model, navigator, current, Dates(clock(), ZoneId.systemDefault()), browsing, actions.togglePin, actions.recordView)
             }
             ProvideUi(ui) {
                 val fresh = !welcomed && current.byId.isEmpty() && current.memoById.isEmpty()
@@ -211,7 +215,7 @@ private fun Screen(
         }
         Route.Search -> SearchScreen()
         is Route.CategoryPage -> page("분류: ${route.name}") { CategoryScreen(route.name) }
-        Route.AllDocuments -> page("모든 문서") { AllDocumentsScreen() }
+        is Route.AllDocuments -> page("모든 문서") { AllDocumentsScreen(route) }
         Route.Uncategorized -> page("분류 대기") { UncategorizedScreen() }
         Route.Missing -> page("만들어야 할 문서") { MissingScreen() }
         is Route.Memos -> page(if (route.docId != null) "원본 메모" else if (route.waitingOnly) "자리를 기다리는 메모" else "내 메모") { MemosScreen(route) }

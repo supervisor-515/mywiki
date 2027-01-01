@@ -351,6 +351,31 @@ class SearchTest {
         assertTrue("검색 ${search}ms", search < 200)
         assertTrue("다시 엮기 ${change}ms", change < 200)
     }
+
+    @Test fun `하위 분류 문서와 중심 문서와 현황 요약을 계산한다`() {
+        val d = Desk()
+        d.apply(Change(categories = listOf(Category("요리"), Category("찌개", parent = "요리"))))
+        d.write("찌개", "[[김치찌개]]와 [[순두부찌개]]를 모은다.")
+        d.write("김치찌개", "[[묵은지]]로 끓인다.")
+        d.write("순두부찌개", "[[김치찌개]]보다 부드럽다.")
+        d.write("묵은지", "[[김치찌개]]에 쓴다.")
+        val stew = d.doc("찌개")
+        val kimchi = d.doc("김치찌개")
+        val soft = d.doc("순두부찌개")
+        d.apply(d.wiki.setCategories(stew.id, listOf("요리"), d.now))
+        d.apply(d.wiki.setCategories(kimchi.id, listOf("찌개"), d.now))
+        d.apply(d.wiki.setCategories(soft.id, listOf("찌개"), d.now))
+
+        assertEquals(listOf("김치찌개", "순두부찌개", "찌개"), d.wiki.documentsInTree("요리").map { it.title })
+        assertEquals(3, d.wiki.countIn("요리"))
+        assertEquals("김치찌개", d.wiki.hubs(3).first().title)
+        assertEquals(5, d.wiki.totalLinks)
+        val summary = d.wiki.stats(d.now)
+        assertEquals(4, summary.documents)
+        assertEquals(5, summary.links)
+        assertEquals(4, summary.weekDocuments)
+        assertEquals(listOf("김치찌개"), d.wiki.documents.filterByTitle("ㄱㅊ", d.wiki).map { it.title })
+    }
 }
 
 class DatesTest {

@@ -169,7 +169,22 @@ class Wiki(
 
     fun children(category: String?): List<Category> = categories.values.filter { it.parent == category }
 
+    /** 위키 안의 모든 내부 링크 수 (서로 다른 문서 사이의 연결) */
+    val totalLinks: Int = backlinks.values.sumOf { it.size }
+
     fun documentsIn(category: String): List<Document> = inCategory[category].orEmpty()
+
+    /** 하위 분류까지 합친 문서 목록. 여러 분류에 든 문서는 한 번만 담는다. */
+    fun documentsInTree(category: String): List<Document> {
+        val seen = LinkedHashSet<String>()
+        fun visit(name: String) {
+            if (seen.add(name)) children(name).forEach { visit(it.name) }
+        }
+        visit(category)
+        val byId = LinkedHashMap<Long, Document>()
+        seen.forEach { name -> documentsIn(name).forEach { byId[it.id] = it } }
+        return byId.values.sortedWith(compareBy(KOREAN) { it.title })
+    }
 
     /** 하위 분류까지 합친 문서 수. 여러 분류에 든 문서는 한 번만 센다. */
     fun countIn(category: String): Int {
@@ -180,6 +195,16 @@ class Wiki(
         visit(category)
         return seen.flatMapTo(HashSet()) { name -> documentsIn(name).map { it.id } }.size
     }
+
+    /** 다른 문서에서 많이 가리키거나 꾸준히 자란 중심 문서 */
+    fun hubs(limit: Int = 5): List<Document> = documents
+        .sortedWith(
+            compareByDescending<Document> { linksTo(it).size }
+                .thenByDescending { it.rev }
+                .thenByDescending { it.content.body.length }
+                .thenBy(KOREAN) { it.title },
+        )
+        .take(limit)
 
     operator fun plus(change: Change): Wiki = Wiki(
         documents = (byId + change.documents.associateBy { it.id }).values,

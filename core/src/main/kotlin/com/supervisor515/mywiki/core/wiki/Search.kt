@@ -78,3 +78,11 @@ private fun snippet(text: String, lower: String): Pair<String, IntRange>? {
 
 /** 첫 글자의 초성으로 묶은 색인 */
 fun List<Document>.byInitial(): List<Pair<Char, List<Document>>> = groupBy { initialOf(it.title.first()) }.toList()
+
+/** 제목이나 넘겨주기, 초성으로 문서 목록을 걸러낸다. */
+fun List<Document>.filterByTitle(raw: String, wiki: Wiki): List<Document> {
+    val query = raw.trim()
+    if (query.isEmpty()) return this
+    val match = TitleQuery(query)
+    return filter { doc -> match.matches(doc.title) || wiki.aliasesOf(doc).any(match::matches) }
+}

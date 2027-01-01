@@ -23,6 +23,13 @@ data class TidyPrefs(
     val edits: Boolean = true,
 )
 
+/**
+ * 대문과 검색에서 쓰는 개인 탐색 상태
+ * @property pinned 대문에 고정한 문서 번호 (먼저 고정한 순서대로 또는 최근 고정 순)
+ * @property recent 최근 열어본 문서 번호 (가장 최근 것부터)
+ */
+data class Browsing(val pinned: List<Long> = emptyList(), val recent: List<Long> = emptyList())
+
 /** 비밀이 아닌 간단한 설정 */
 class Prefs(context: Context) {
     private val prefs = context.getSharedPreferences("settings", Context.MODE_PRIVATE)
@@ -54,6 +61,29 @@ class Prefs(context: Context) {
         tidyState.value = tidy
     }
 
+    private val browsingState = MutableStateFlow(
+        Browsing(readIds("pinned_docs"), readIds("recent_docs")),
+    )
+    val browsing: StateFlow<Browsing> = browsingState
+
+    fun togglePin(docId: Long) {
+        val current = browsingState.value
+        val next = if (docId in current.pinned) current.pinned - docId else listOf(docId) + current.pinned
+        prefs.edit { putString("pinned_docs", next.joinToString(",")) }
+        browsingState.value = current.copy(pinned = next)
+    }
+
+    fun recordView(docId: Long) {
+        val current = browsingState.value
+        if (current.recent.firstOrNull() == docId) return
+        val next = (listOf(docId) + current.recent.filterNot { it == docId }).take(MAX_RECENT_DOCS)
+        prefs.edit { putString("recent_docs", next.joinToString(",")) }
+        browsingState.value = current.copy(recent = next)
+    }
+
+    private fun readIds(key: String): List<Long> =
+        prefs.getString(key, null)?.split(',')?.mapNotNull { it.toLongOrNull() }.orEmpty()
+
     private val welcomedState = MutableStateFlow(prefs.getBoolean("welcomed", false))
 
     /** 첫 실행 안내를 마쳤다. */
@@ -73,4 +103,8 @@ class Prefs(context: Context) {
     var planNoticeSeen: Boolean
         get() = prefs.getBoolean("plan_notice_seen", false)
         set(value) = prefs.edit { putBoolean("plan_notice_seen", value) }
+
+    companion object {
+        private const val MAX_RECENT_DOCS = 20
+    }
 }

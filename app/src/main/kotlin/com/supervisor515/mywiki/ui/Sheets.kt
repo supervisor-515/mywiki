@@ -177,6 +177,7 @@ private fun MoreSheet(docId: Long) {
     ListRow("분류 고치기") { nav.open(Sheet.Categories(docId)) }
     ListRow("제목 바꾸기") { nav.open(Sheet.Rename(docId)) }
     ListRow("이 문서를 가리키는 문서") { nav.open(Sheet.Backlinks(docId)) }
+    SwitchRow("대문에 고정", "대문 맨 위에서 바로 열어요", docId in ui.browsing.pinned) { ui.togglePin(docId) }
     SwitchRow("AI 수정 금지", "켜면 내가 쓴 것만 바뀌어요", doc.locked) { on -> ui.model.change(null) { setLocked(docId, on) } }
     ListRow("문서 지우기", sub = "역사는 남아서 되살릴 수 있어요") {
         if (ui.wiki.traces(doc.title).empty) ui.model.change("‘${doc.title}’ 문서를 지웠어요", nav::back) { now -> delete(docId, now) }

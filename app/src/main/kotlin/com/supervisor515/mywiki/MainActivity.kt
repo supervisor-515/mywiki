@@ -120,6 +120,8 @@ class MainActivity : ComponentActivity() {
             setLook = container.prefs::setLook,
             setTidy = container.prefs::setTidy,
             setWelcomed = container.prefs::setWelcomed,
+            togglePin = container.prefs::togglePin,
+            recordView = container.prefs::recordView,
         )
         setContent {
             val look by container.prefs.look.collectAsStateWithLifecycle()
@@ -151,6 +153,7 @@ class MainActivity : ComponentActivity() {
                     commits = container.commits,
                     tidy = container.prefs.tidy.collectAsStateWithLifecycle().value,
                     welcomed = container.prefs.welcomed.collectAsStateWithLifecycle().value,
+                    browsing = container.prefs.browsing.collectAsStateWithLifecycle().value,
                     navigator = navigator,
                 )
             }

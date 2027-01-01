@@ -107,26 +107,45 @@ class WikiScreenTest {
     private lateinit var nav: Navigator
     private val ai = FakeAssistant()
     private val wiki get() = model.wiki.value!!
+    private val browsing = androidx.compose.runtime.mutableStateOf(Browsing())
 
     @Before fun seoul() = TimeZone.setDefault(TimeZone.getTimeZone("Asia/Seoul"))
 
     private fun start(
-        route: Route = Route.Root(Tab.HOME), sheet: Sheet? = null, sample: Boolean = true, before: suspend WikiStore.() -> Unit = {}) {
+        route: Route = Route.Root(Tab.HOME),
+        sheet: Sheet? = null,
+        sample: Boolean = true,
+        initialBrowsing: Browsing = Browsing(),
+        before: suspend WikiStore.() -> Unit = {},
+    ) {
         database = openWikiDatabase(context, "screen.db", closing.executor)
         val store = WikiStore(database.dao(), { SampleWiki.now })
         runBlocking {
             if (sample) store.change { SampleWiki.change }
             store.before()
         }
+        browsing.value = initialBrowsing
         model = WikiModel(store, Photos(File(context.filesDir, "photos")), Tidying(store, ai, scope, clock = { SampleWiki.now }), scope)
         nav = Navigator(NavState(sheet = sheet))
         if (route != Route.Root(Tab.HOME)) if (route is Route.Root) nav.root(route.tab) else nav.open(route)
         if (sheet != null) nav.open(sheet)
+        val actions = Actions(
+            togglePin = { id ->
+                val cur = browsing.value
+                browsing.value = cur.copy(pinned = if (id in cur.pinned) cur.pinned - id else listOf(id) + cur.pinned)
+            },
+            recordView = { id ->
+                val cur = browsing.value
+                if (cur.recent.firstOrNull() != id) {
+                    browsing.value = cur.copy(recent = (listOf(id) + cur.recent.filterNot { it == id }).take(20))
+                }
+            },
+        )
         compose.setContent {
             WikiTheme {
                 MainScreen(
                     ConnectionState(account = AccountState.SignedIn("tester@example.com", planEnabled = true)),
-                    "0.2.1", Actions(), model, navigator = nav, clock = { SampleWiki.now },
+                    "0.2.1", actions, model, browsing = browsing.value, navigator = nav, clock = { SampleWiki.now },
                 )
             }
         }
@@ -164,8 +183,8 @@ class WikiScreenTest {
         shot(name)
     }
 
-    @Test fun home() = shoot("home", Route.Root(Tab.HOME), "문서를 새로 만듦")
-    @Test @Config(qualifiers = "+night") fun homeDark() = shoot("home_dark", Route.Root(Tab.HOME), "문서를 새로 만듦")
+    @Test fun home() = shoot("home", Route.Root(Tab.HOME), "분류로 바로 찾기")
+    @Test @Config(qualifiers = "+night") fun homeDark() = shoot("home_dark", Route.Root(Tab.HOME), "분류로 바로 찾기")
     @Test fun homeEmpty() {
         start(sample = false)
         see("무엇이든 적어 보세요")
@@ -175,12 +194,13 @@ class WikiScreenTest {
     fun homeLarge() = shoot("home_large", Route.Root(Tab.HOME), "문서 찾기")
     @Test fun homeBottom() {
         start()
-        see("문서를 새로 만듦")
-        scrollTo(hasText("요리 6"))
+        see("분류로 바로 찾기")
+        scrollTo(hasText("오늘의 역사"))
         shot("home_bottom")
     }
     @Test fun categories() = shoot("categories", Route.Root(Tab.CATEGORY), "모든 문서")
     @Test fun category() = shoot("category", Route.CategoryPage("요리"), "하위 분류")
+    @Test fun allDocuments() = shoot("all_documents", Route.AllDocuments(), "문서 10개")
     @Test fun missing() = shoot("missing", Route.Missing, "언급")
     @Test fun memos() = shoot("memos", Route.Memos(), "내 메모")
     @Test fun recent() = shoot("recent", Route.Root(Tab.RECENT), "문서를 새로 만듦")
@@ -475,7 +495,7 @@ class WikiScreenTest {
         see("문서 5개를 넣을까요?")
         shot("import_zip")
         click("넣기")
-        until { wiki.documents.size == 5 && nav.top.route == Route.AllDocuments }
+        until { wiki.documents.size == 5 && nav.top.route == Route.AllDocuments() }
         assertTrue(wiki.waiting.isEmpty() && ai.asked.isEmpty())
         val before = wiki.documents.associate { it.title to it.content }
 
@@ -696,8 +716,9 @@ class WikiScreenTest {
     @Test fun linkOpensDocument() {
         start(Route.Diff(1, 2, 3))
         click("문서 보기")
-        until { nav.top.route == Route.Doc(1, changedAt = 3) }
+        until { nav.top.route == Route.Doc(1) }
         compose.onAllNodesWithText("목차").onFirst().assertExists()
+        assertTrue(compose.onAllNodes(hasStateDescription("바뀜")).fetchSemanticsNodes().isEmpty())
     }
 
     @Test fun waitingMemoIsListed() {
@@ -750,7 +771,7 @@ class WikiScreenTest {
         shot("tidying")
         click("대문으로 가기")
         see("필요한 단락만 읽고 고치는 중")
-        see("문서를 새로 만듦")
+        see("분류로 바로 찾기")
         shot("home_tidying")
         ai.gate!!.complete(Unit)
         click("보기")
@@ -791,7 +812,7 @@ class WikiScreenTest {
         shot("saved_limit")
         click("대문으로 가기")
         see("Manage usage")
-        see("문서를 새로 만듦")
+        see("분류로 바로 찾기")
         shot("home_limit")
         ai.answer = { if (it.name == "review") Review() else Written() }
         click("다시 시도")
@@ -843,5 +864,48 @@ class WikiScreenTest {
         until { "한 포기를 넣고 50분간 끓인다[^13]" in wiki.byId.getValue(1).content.body }
         // 같은 메모로 쓴 다른 문서도 살펴본다.
         until { model.jobs.value[13]?.report != null }
+    }
+
+    @Test fun recentRowOpensPlainDocumentAndDiffButtonOpensDiff() {
+        start(Route.Root(Tab.RECENT))
+        see("문서를 새로 만듦")
+        // 최근 바뀜에서 항목을 누르면 하이라이트 없는 일반 문서가 바로 열린다.
+        compose.onAllNodesWithText("팥죽").onFirst().performClick()
+        until { nav.top.route == Route.Doc(wiki.find("팥죽")!!.id) }
+        assertTrue(compose.onAllNodes(hasStateDescription("바뀜")).fetchSemanticsNodes().isEmpty())
+
+        // 뒤로 돌아가 옆의 비교 버튼을 누르면 비교 화면이 열린다.
+        nav.back()
+        see("문서를 새로 만듦")
+        compose.onNodeWithContentDescription("헬스장 변경사항 비교").performClick()
+        until { nav.top.route == Route.Diff(wiki.find("헬스장")!!.id, 1, 2) }
+    }
+
+    @Test fun pinAndRecentViewsShowOnHomeAndSearch() {
+        start(Route.Doc(1), Sheet.More(1))
+        click("대문에 고정")
+        until { 1L in browsing.value.pinned && 1L in browsing.value.recent }
+        nav.root(Tab.HOME)
+        see("고정한 문서")
+        see("최근 본 문서")
+
+        nav.root(Tab.SEARCH)
+        see("고정한 문서")
+        see("최근 본 문서")
+        see("분류로 바로 찾기")
+    }
+
+    @Test fun allDocumentsSupportsSortCategoryAndInitialFilter() {
+        start(Route.AllDocuments())
+        see("문서 10개")
+        click("요리 6")
+        see("문서 6개 · 요리")
+        click("가나다")
+        compose.onNodeWithContentDescription("문서 걸러 보기").performTextInput("ㄱㅊ")
+        // 김치찌개, 김치전, 그리고 ‘김장 김치’로 넘어오는 묵은지까지 3개
+        see("문서 3개 · 요리")
+        see("김치찌개")
+        see("김치전")
+        see("묵은지")
     }
 }

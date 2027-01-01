@@ -34,6 +34,30 @@ fun Wiki.frontPage(today: LocalDate, zone: ZoneId, hidden: Set<Long> = emptySet(
     return FrontPage(featured, facts, onThisDay.take(5))
 }
 
+/** 대문 위에 보여 줄 위키 현황 요약 */
+data class WikiStats(
+    val documents: Int,
+    val categories: Int,
+    val memos: Int,
+    val links: Int,
+    val weekMemos: Int,
+    val weekDocuments: Int,
+)
+
+private const val WEEK_MS = 7L * 24 * 60 * 60 * 1000
+
+fun Wiki.stats(now: Long): WikiStats {
+    val since = now - WEEK_MS
+    return WikiStats(
+        documents = documents.size,
+        categories = categories.keys.count { countIn(it) > 0 },
+        memos = memos.size,
+        links = totalLinks,
+        weekMemos = memos.count { it.at >= since },
+        weekDocuments = documents.count { it.updatedAt >= since },
+    )
+}
+
 /** 날짜 표기 */
 class Dates(val now: Long, private val zone: ZoneId) {
     private fun at(time: Long) = Instant.ofEpochMilli(time).atZone(zone)

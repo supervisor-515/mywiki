@@ -75,6 +75,7 @@ fun DocScreen(route: Route.Doc) {
     val live = ui.wiki.byId[route.id] ?: return
     if (route.rev == null) {
         if (live.gone) return NoDocScreen(live.title)
+        LaunchedEffect(live.id) { ui.recordView(live.id) }
         val marked by produceState(emptySet<String>(), route.changedAt, live.rev) {
             value = if (route.changedAt == live.rev) {
                 val before = ui.model.store.revision(live.id, live.rev - 1)?.takeUnless { it.gone }

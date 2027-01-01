@@ -272,7 +272,7 @@ private fun Outcome(memo: Memo, job: TidyJob) {
         }
         val head by produceState<RevisionHead?>(null, item) { value = ui.model.store.history(item.docId).find { it.n == item.n } }
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Box(Modifier.weight(1f)) { head?.let { Change(it) } }
+            Box(Modifier.weight(1f)) { head?.let { Change(it, openDiff = true) } }
             if (report.items.size > 1) TextAction(
                 "되돌리기", Modifier.padding(end = Space.x3).semantics { contentDescription = "$title 되돌리기" }, color = colors.ink2, style = type.support,
             ) { ui.undoTidy(memo.id, job, setOf(item.docId)) }

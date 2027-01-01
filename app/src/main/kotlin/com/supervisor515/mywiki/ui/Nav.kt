@@ -8,6 +8,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.Saver
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
+import com.supervisor515.mywiki.Browsing
 import com.supervisor515.mywiki.WikiModel
 import com.supervisor515.mywiki.core.wiki.Dates
 import com.supervisor515.mywiki.core.wiki.Document
@@ -15,13 +16,16 @@ import com.supervisor515.mywiki.core.wiki.Wiki
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 
+@Serializable
+enum class DocSort { RECENT, TITLE, LINKS, SIZE }
+
 /** 화면 하나. 앱이 종료됐다가 돌아와도 그대로 열 수 있게 저장할 수 있는 값만 가진다. */
 @Serializable
 sealed interface Route {
     @Serializable data class Root(val tab: Tab) : Route
     @Serializable data object Search : Route
     @Serializable data class CategoryPage(val name: String) : Route
-    @Serializable data object AllDocuments : Route
+    @Serializable data class AllDocuments(val category: String? = null, val sort: DocSort = DocSort.RECENT) : Route
     @Serializable data object Uncategorized : Route
     @Serializable data object Missing : Route
     /** @property docId 이 문서의 근거가 된 메모만 */
@@ -129,7 +133,25 @@ class Navigator(initial: NavState = NavState()) {
 }
 
 /** 화면마다 필요한 것을 한데 묶었다. */
-class WikiUi(val model: WikiModel, val nav: Navigator, val wiki: Wiki, val dates: Dates) {
+class WikiUi(
+    val model: WikiModel,
+    val nav: Navigator,
+    val wiki: Wiki,
+    val dates: Dates,
+    val browsing: Browsing = Browsing(),
+    val togglePin: (Long) -> Unit = {},
+    val recordView: (Long) -> Unit = {},
+) {
+    /** 대문에 고정한 문서 목록 (지운 문서는 뺀다) */
+    val pinnedDocs: List<Document> by lazy {
+        browsing.pinned.mapNotNull { wiki.byId[it]?.takeUnless { d -> d.gone } }
+    }
+
+    /** 최근 열어본 문서 목록 (지운 문서는 뺀다) */
+    val recentDocs: List<Document> by lazy {
+        browsing.recent.mapNotNull { wiki.byId[it]?.takeUnless { d -> d.gone } }
+    }
+
     /** 있는 문서면 열고, 없으면 새로 쓸 수 있는 화면을 연다. */
     fun openTitle(title: String) {
         val doc = wiki.find(title)

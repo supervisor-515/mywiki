@@ -171,7 +171,7 @@ fun ImportDialog() {
         notes.forEach { Text(it, Modifier.padding(bottom = Space.x2), style = type.bodyCompact, color = colors.ink2) }
         DialogButtons {
             WikiButton("취소", Modifier.weight(1f), onClick = close)
-            WikiButton("넣기", Modifier.weight(1f), primary = true) { ui.model.importBundle { ui.nav.open(Route.AllDocuments) } }
+            WikiButton("넣기", Modifier.weight(1f), primary = true) { ui.model.importBundle { ui.nav.open(Route.AllDocuments()) } }
         }
     }
 }

@@ -1,23 +1,38 @@
 package com.supervisor515.mywiki.ui
 
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
@@ -27,10 +42,10 @@ import com.supervisor515.mywiki.core.wiki.Document
 import com.supervisor515.mywiki.core.wiki.Memo
 import com.supervisor515.mywiki.core.wiki.Wiki
 import com.supervisor515.mywiki.core.wiki.byInitial
-import com.supervisor515.mywiki.core.wiki.photoIn
-import com.supervisor515.mywiki.core.wiki.plain
+import com.supervisor515.mywiki.core.wiki.filterByTitle
 import com.supervisor515.mywiki.core.wiki.plainLine
 import com.supervisor515.mywiki.data.TidyJob
+import kotlinx.coroutines.launch
 
 @Composable
 fun CategoriesTab() {
@@ -50,7 +65,7 @@ fun CategoriesTab() {
             ListRow("분류 대기", trailing = "${wiki.uncategorized.size}개") { ui.nav.open(Route.Uncategorized) }
             ListRow("만들어야 할 문서", trailing = "${wiki.missing.size}개") { ui.nav.open(Route.Missing) }
             ListRow("내 메모", trailing = "${wiki.memos.size}개") { ui.nav.open(Route.Memos()) }
-            ListRow("모든 문서", trailing = "${wiki.documents.size}개") { ui.nav.open(Route.AllDocuments) }
+            ListRow("모든 문서", trailing = "${wiki.documents.size}개") { ui.nav.open(Route.AllDocuments()) }
             if (wiki.documents.isNotEmpty()) ListRow("임의 문서") { ui.open(wiki.documents.random()) }
         }
     }
@@ -112,7 +127,7 @@ fun PageHeading(text: String) {
 }
 
 /** 첫 글자의 초성을 왼쪽에 붙인 문서 목록 */
-private fun LazyListScope.index(documents: List<Document>, ui: WikiUi) {
+private fun LazyListScope.index(documents: List<Document>, ui: WikiUi, showMeta: Boolean = false) {
     documents.byInitial().forEach { (initial, group) ->
         itemsIndexed(group, key = { _, doc -> doc.id }) { i, doc ->
             Box {
@@ -120,18 +135,138 @@ private fun LazyListScope.index(documents: List<Document>, ui: WikiUi) {
                     initial.toString(), Modifier.padding(start = Space.x5, top = 13.dp),
                     style = type.item, color = colors.ink3,
                 )
-                ListRow(doc.title, Modifier.padding(start = 34.dp), kind = RowKind.LINK) { ui.open(doc) }
+                ListRow(
+                    doc.title,
+                    Modifier.padding(start = 34.dp),
+                    sub = if (showMeta) doc.firstWords() else null,
+                    trailing = if (showMeta) doc.content.categories.firstOrNull() else null,
+                    kind = RowKind.LINK,
+                ) { ui.open(doc) }
             }
         }
     }
 }
 
 @Composable
-fun AllDocumentsScreen() {
+fun AllDocumentsScreen(route: Route.AllDocuments = Route.AllDocuments()) {
     val ui = ui
-    LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = Space.x6)) {
-        if (ui.wiki.documents.isEmpty()) item { Quiet("아직 문서가 없어요.") }
-        index(ui.wiki.documents, ui)
+    val wiki = ui.wiki
+    val field = rememberTextFieldState()
+    val query = field.text.toString()
+    var sort by rememberSaveable { mutableStateOf(route.sort) }
+    var selectedCategory by rememberSaveable { mutableStateOf(route.category) }
+    val listState = rememberLazyListState()
+    val scope = rememberCoroutineScope()
+
+    val categoryChips = remember(wiki, selectedCategory) {
+        val top = wiki.children(null).filter { wiki.countIn(it.name) > 0 }.map { it.name }
+        if (selectedCategory != null && selectedCategory !in top && wiki.countIn(selectedCategory!!) > 0) {
+            listOf(selectedCategory!!) + top
+        } else {
+            top
+        }
+    }
+    val activeCategory = selectedCategory?.takeIf { wiki.countIn(it) > 0 }
+    val base = remember(wiki, activeCategory) {
+        activeCategory?.let(wiki::documentsInTree) ?: wiki.documents
+    }
+    val filtered = remember(base, query, wiki) { base.filterByTitle(query, wiki) }
+    val sorted = remember(filtered, sort, wiki) {
+        when (sort) {
+            DocSort.RECENT -> filtered.sortedWith(compareByDescending<Document> { it.updatedAt }.thenBy { it.title })
+            DocSort.TITLE -> filtered
+            DocSort.LINKS -> filtered.sortedWith(
+                compareByDescending<Document> { wiki.linksTo(it).size }
+                    .thenByDescending { it.rev }
+                    .thenByDescending { it.updatedAt },
+            )
+            DocSort.SIZE -> filtered.sortedWith(compareByDescending<Document> { it.content.body.length }.thenByDescending { it.updatedAt })
+        }
+    }
+    val groups = remember(sorted, sort) { if (sort == DocSort.TITLE) sorted.byInitial() else emptyList() }
+    val groupOffsets = remember(groups) {
+        var offset = 1 // 0번 항목은 문서 개수 줄
+        groups.map { (initial, list) -> (initial to offset).also { offset += list.size } }
+    }
+
+    Column(Modifier.fillMaxSize()) {
+        if (wiki.documents.isNotEmpty()) {
+            WikiField(
+                field, "문서 걸러 보기", "제목이나 초성으로 걸러 보기",
+                Modifier.screenPadding().padding(top = Space.x1, bottom = Space.x2),
+            )
+            Box(Modifier.screenPadding().padding(bottom = Space.x2)) {
+                Segments(
+                    listOf(
+                        DocSort.RECENT to "최근 수정",
+                        DocSort.TITLE to "가나다",
+                        DocSort.LINKS to "연결 많은 순",
+                        DocSort.SIZE to "긴 문서",
+                    ),
+                    sort,
+                ) { sort = it }
+            }
+            if (categoryChips.isNotEmpty()) {
+                LazyRow(
+                    Modifier.fillMaxWidth().padding(bottom = Space.x2).selectableGroup(),
+                    contentPadding = PaddingValues(horizontal = Space.x5),
+                    horizontalArrangement = Arrangement.spacedBy(Space.x2),
+                ) {
+                    item {
+                        Chip("전체 ${wiki.documents.size}", selected = activeCategory == null) { selectedCategory = null }
+                    }
+                    items(categoryChips, key = { it }) { name ->
+                        Chip("$name ${wiki.countIn(name)}", selected = activeCategory == name) { selectedCategory = name }
+                    }
+                }
+            }
+            if (sort == DocSort.TITLE && groupOffsets.size > 1) {
+                LazyRow(
+                    Modifier.fillMaxWidth().padding(bottom = Space.x1),
+                    contentPadding = PaddingValues(horizontal = Space.x5),
+                    horizontalArrangement = Arrangement.spacedBy(Space.x1),
+                ) {
+                    items(groupOffsets, key = { it.first }) { (initial, index) ->
+                        Box(
+                            Modifier.widthIn(min = 38.dp).heightIn(min = 36.dp)
+                                .clip(RoundedCornerShape(10.dp)).background(colors.fill)
+                                .clickable(role = Role.Button) { scope.launch { listState.animateScrollToItem(index) } }
+                                .padding(horizontal = 10.dp),
+                            contentAlignment = Alignment.Center,
+                        ) { Text(initial.toString(), style = type.support, color = colors.ink2) }
+                    }
+                }
+            }
+            Line()
+        }
+        LazyColumn(Modifier.weight(1f).fillMaxWidth(), listState, contentPadding = PaddingValues(bottom = Space.x6)) {
+            if (wiki.documents.isEmpty()) {
+                item { Quiet("아직 문서가 없어요.") }
+                return@LazyColumn
+            }
+            item {
+                Text(
+                    "문서 ${sorted.size}개" + (activeCategory?.let { " · $it" }.orEmpty()),
+                    Modifier.screenPadding().padding(top = Space.x3, bottom = Space.x1),
+                    style = type.meta, color = colors.ink3,
+                )
+            }
+            if (sorted.isEmpty()) {
+                item { Quiet("조건에 맞는 문서가 없어요.") }
+            } else if (sort == DocSort.TITLE) {
+                index(sorted, ui, showMeta = true)
+            } else {
+                items(sorted, key = { it.id }) { doc ->
+                    val trailing = when (sort) {
+                        DocSort.RECENT -> listOfNotNull(doc.content.categories.firstOrNull(), ui.dates.ago(doc.updatedAt)).joinToString(" · ")
+                        DocSort.LINKS -> "연결 ${wiki.linksTo(doc).size}개"
+                        DocSort.SIZE -> "%,d자".format(doc.content.size)
+                        DocSort.TITLE -> doc.content.categories.firstOrNull()
+                    }
+                    ListRow(doc.title, sub = doc.firstWords(), trailing = trailing, kind = RowKind.LINK) { ui.open(doc) }
+                }
+            }
+        }
     }
 }
 
